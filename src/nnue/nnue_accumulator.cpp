@@ -68,7 +68,8 @@ const AccumulatorState& AccumulatorStack::latest() const noexcept { return accum
 AccumulatorState& AccumulatorStack::mut_latest() noexcept { return accumulators[size - 1]; }
 
 void AccumulatorStack::reset() noexcept {
-    accumulators[0].dirtyPiece = {};
+    accumulators[0].dirtyPiece     = {};
+    accumulators[0].threatsPending = false;
     new (&accumulators[0].dirtyThreats) DirtyThreats;
     new (&accumulators[0].dirtyPawnPairs) DirtyPawnPairs;
     accumulators[0].computed.fill(false);
@@ -80,7 +81,9 @@ Dirties& AccumulatorStack::push(const Position& pos) noexcept {
     auto& st = accumulators[size];
     st.computed.fill(false);
     st.blockBefore = PSQFeatureSet::block_state(pos);
+#ifndef USE_AVX512ICL
     new (&st.dirtyThreats) DirtyThreats;
+#endif
     new (&st.dirtyPawnPairs) DirtyPawnPairs;
     size++;
     return st;
@@ -178,8 +181,11 @@ void AccumulatorStack::forward_update_incremental(Color                     pers
     assert(accumulators[begin].computed[perspective]);
 
     for (usize next = begin + 1; next < end; next++)
+    {
+        ensure_dirty_threats(accumulators[next]);
         update_accumulator_incremental<true>(perspective, featureTransformer, ksq, psqBlock,
                                              accumulators[next], accumulators[next - 1]);
+    }
 }
 
 void AccumulatorStack::backward_update_incremental(Color                     perspective,
@@ -195,8 +201,11 @@ void AccumulatorStack::backward_update_incremental(Color                     per
     const int    psqBlock = PSQFeatureSet::block(pos, perspective);
 
     for (i64 next = i64(size) - 2; next >= i64(end); next--)
+    {
+        ensure_dirty_threats(accumulators[next + 1]);
         update_accumulator_incremental<false>(perspective, featureTransformer, ksq, psqBlock,
                                               accumulators[next], accumulators[next + 1]);
+    }
 
     assert(accumulators[end].computed[perspective]);
 }
@@ -216,6 +225,9 @@ void AccumulatorStack::forward_update_incremental_both(const Position&          
     const int    whiteBlock   = PSQFeatureSet::block(pos, WHITE);
     const int    blackBlock   = PSQFeatureSet::block(pos, BLACK);
     const usize  shared_begin = std::max(white_begin, black_begin);
+
+    for (usize next = std::min(white_begin, black_begin) + 1; next < size; ++next)
+        ensure_dirty_threats(accumulators[next]);
 
     // Catch up the lagging perspective, then traverse the common suffix once.
     for (usize next = white_begin + 1; next <= shared_begin; ++next)
@@ -1048,6 +1060,8 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
         oldEntry.pieces  = previousPieces;
         oldEntry.pieceBB = previousPieceBB;
     }
+
+    ensure_dirty_threats(target);
 
     ThreatFeatureSet::IndexList thrRemoved, thrAdded;  // also contain pp indices
     const auto*                 threatPpBase = &featureTransformer.threatAndPpWeights[0];
