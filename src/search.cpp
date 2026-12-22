@@ -1372,8 +1372,7 @@ moves_loop:  // When in check, search starts here
                     continue;
 
                 history +=
-                  69 * mainHistory[us][bool(pos.threats_by(ALL_PIECES) & move.to_sq())][move.raw()]
-                  / 32;
+                  2 * mainHistory[us][bool(pos.threats_by(ALL_PIECES) & move.to_sq())][move.raw()];
 
                 // (*Scaler): Generally, lower divisors scale well
                 lmrDepth += lmr_history(history, depth);
@@ -1541,10 +1540,12 @@ moves_loop:  // When in check, search starts here
                 ss->statScore =
                   (973 * int(PieceValue[pos.captured_piece()]) + 124 * *ss->captureEntry) / 128;
             else
-                ss->statScore = (2236 * mainHistory[us][ss->toAttacked][move.raw()]
-                                 + 1160 * (*contHist[0])[movedPiece][move.to_sq()]
-                                 + 1082 * (*contHist[1])[movedPiece][move.to_sq()])
-                              / 1024;
+                ss->statScore =
+                  1118
+                  * (2 * mainHistory[us][ss->toAttacked][move.raw()]
+                     + (*contHist[0])[movedPiece][move.to_sq()]
+                     + (*contHist[1])[movedPiece][move.to_sq()])
+                  / 1024;
 
             // Decrease/increase reduction for moves with a good/bad history
             r -= ss->statScore * 429 / 4096;
