@@ -1426,7 +1426,7 @@ moves_loop:  // When in check, search starts here
                             * std::clamp(18 - depth, 0, 8) / 8;
 
             Value singularBeta  = ttData.value - singularMargin;
-            Depth singularDepth = newDepth / 2;
+            Depth singularDepth = (newDepth - 1) / 2;
 
             ss->excludedMove = move;
             u64 nodesBefore  = nodes;
