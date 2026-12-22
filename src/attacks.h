@@ -307,6 +307,7 @@ inline AttackCount count_attacks_bb(Color    c,
     return {Bitboard(_mm_cvtsi128_si64(_mm512_castsi512_si128(once))),
             Bitboard(_mm_cvtsi128_si64(_mm512_castsi512_si128(twice)))};
 }
+#endif
 
 // Attacks of any piece without a branch: apart from the knight's jumps
 // they are all among those of a queen
@@ -317,7 +318,6 @@ inline Bitboard piece_attacks_bb(Piece pc, Square s, Bitboard occupied) {
     return (bishop | rook | -Bitboard(type_of(pc) == KNIGHT))
          & PseudoAttacks[type_of(pc) - (pc == W_PAWN)][s];
 }
-#endif
 
 // Returns the pseudo attacks of the given piece type
 // assuming an empty board.
