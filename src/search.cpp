@@ -1115,14 +1115,15 @@ Value Search::Worker::search(
     // Step 8. Razoring
     // If eval is really low, skip search entirely and return the qsearch value
     if (allNode && eval < alpha - 339 * depth && !seekMate)
-        return qsearch<NonPV>(pos, ss, alpha, beta);
+        return excludedMove ? alpha : qsearch<NonPV>(pos, ss, alpha, beta);
 
     // Step 9. Futility pruning: child node
     // The depth condition is important for mate finding. It should NOT be tuned.
     // Weigh the correction history a fifth less here, both in the evaluation and in the margin
     if (Value futilityEval = eval - (eval == ss->staticEval ? correctionValue / 655360 : 0);
         !ss->ttPv && depth < (seekMate ? 6 : 19) && futilityEval >= beta
-        && (!ttData.move || ttCapture) && !is_loss(beta) && !is_win(futilityEval))
+        && (!ttData.move || ttCapture) && !is_loss(beta) && !is_win(futilityEval)
+        && !excludedMove)
     {
         Value futilityMult = std::min(45 + depth * 4, 87);
         futilityMult -= 20 * !ss->ttHit;
