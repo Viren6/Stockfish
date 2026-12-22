@@ -49,7 +49,8 @@ class MovePicker {
                const CapturePieceToHistory*,
                const PieceToHistory**,
                const SharedHistories*,
-               int);
+               int,
+               Square = SQ_NONE);
     MovePicker(const Position&, Move, int, const CapturePieceToHistory*);
     Move next_move();
     void skip_quiet_moves();
@@ -73,6 +74,7 @@ class MovePicker {
     int                          threshold;
     Depth                        depth;
     int                          ply;
+    Square                       prevSq     = SQ_NONE;
     bool                         skipQuiets = false;
     ExtMove                      moves[MAX_MOVES];
 };
