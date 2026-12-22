@@ -468,8 +468,9 @@ bool Search::Worker::iterative_deepening() {
     lowPlyHistory.fill(105);
 
     for (Color c : {WHITE, BLACK})
-        for (int i = 0; i < UINT_16_HISTORY_SIZE; i++)
-            mainHistory[c][i] = mainHistory[c][i] * 720 / 1024;
+        for (int a = 0; a < 2; a++)
+            for (int i = 0; i < UINT_16_HISTORY_SIZE; i++)
+                mainHistory[c][a][i] = mainHistory[c][a][i] * 720 / 1024;
 
     // Iterative deepening loop until requested to stop or the target depth is reached
     while (rootDepth + 1 < MAX_PLY && !threads.stop
@@ -787,6 +788,8 @@ void Search::Worker::do_move(
     if (capture)
         ss.captureEntry = &capture_entry(captureHistory, pos, move, pos.threats_by(ALL_PIECES));
 
+    ss.toAttacked = bool(pos.threats_by(ALL_PIECES) & to);
+
     ++nodes;
 
     Dirties& dirties = accumulatorStack.push(pos);
@@ -1103,7 +1106,7 @@ Value Search::Worker::search(
     if ((ss - 1)->currentMove.is_ok() && !(ss - 1)->inCheck && !priorCapture)
     {
         int evalDiff = std::clamp(-staticEvalDiff, -191, 177) + 60;
-        mainHistory[~us][(ss - 1)->currentMove.raw()] << evalDiff * 10;
+        mainHistory[~us][(ss - 1)->toAttacked][(ss - 1)->currentMove.raw()] << evalDiff * 10;
         if (!ttHit && type_of(pos.piece_on(prevSq)) != PAWN
             && (ss - 1)->currentMove.type_of() != PROMOTION)
             sharedHistory.pawn_entry(pos)[pos.piece_on(prevSq)][prevSq] << evalDiff * 14;
@@ -1332,8 +1335,10 @@ moves_loop:  // When in check, search starts here
                 if (capture)
                     margin += captHist * 33 / 1024;
                 else
-                    margin += (mainHistory[us][move.raw()] + (*contHist[0])[movedPiece][move.to_sq()])
-                            / 64;
+                    margin +=
+                      (mainHistory[us][bool(pos.threats_by(ALL_PIECES) & move.to_sq())][move.raw()]
+                       + (*contHist[0])[movedPiece][move.to_sq()])
+                      / 64;
                 if (ss->inCheck)
                     margin = std::min(margin, 2048);
                 if ((alpha >= VALUE_DRAW || pos.non_pawn_material(us) != PieceValue[movedPiece])
@@ -1351,7 +1356,9 @@ moves_loop:  // When in check, search starts here
                 if (history < -4346 * depth)
                     continue;
 
-                history += 69 * mainHistory[us][move.raw()] / 32;
+                history +=
+                  69 * mainHistory[us][bool(pos.threats_by(ALL_PIECES) & move.to_sq())][move.raw()]
+                  / 32;
 
                 // (*Scaler): Generally, lower divisors scale well
                 lmrDepth += lmr_history(history, depth);
@@ -1509,7 +1516,7 @@ moves_loop:  // When in check, search starts here
                 ss->statScore =
                   (973 * int(PieceValue[pos.captured_piece()]) + 124 * *ss->captureEntry) / 128;
             else
-                ss->statScore = (2236 * mainHistory[us][move.raw()]
+                ss->statScore = (2236 * mainHistory[us][ss->toAttacked][move.raw()]
                                  + 1160 * (*contHist[0])[movedPiece][move.to_sq()]
                                  + 1082 * (*contHist[1])[movedPiece][move.to_sq()])
                               / 1024;
@@ -1716,7 +1723,8 @@ moves_loop:  // When in check, search starts here
         update_continuation_histories(ss - 1, pos.piece_on(prevSq), prevSq,
                                       scaledBonus * 286 / 16384);
 
-        mainHistory[~us][(ss - 1)->currentMove.raw()] << scaledBonus * 212 / 32768;
+        mainHistory[~us][(ss - 1)->toAttacked][(ss - 1)->currentMove.raw()]
+          << scaledBonus * 212 / 32768;
 
         if (type_of(pos.piece_on(prevSq)) != PAWN && (ss - 1)->currentMove.type_of() != PROMOTION)
             sharedHistory.pawn_entry(pos)[pos.piece_on(prevSq)][prevSq] << scaledBonus * 329 / 8192;
@@ -2137,7 +2145,8 @@ void update_quiet_histories(
   const Position& pos, Stack* ss, Search::Worker& workerThread, Move move, int bonus) {
 
     Color us = pos.side_to_move();
-    workerThread.mainHistory[us][move.raw()] << bonus;  // Untuned to prevent duplicate effort
+    workerThread.mainHistory[us][bool(pos.threats_by(ALL_PIECES) & move.to_sq())][move.raw()]
+      << bonus;  // Untuned to prevent duplicate effort
 
     if (ss->ply < LOW_PLY_HISTORY_SIZE)
         workerThread.lowPlyHistory[ss->ply][move.raw()] << bonus * 734 / 1024;
