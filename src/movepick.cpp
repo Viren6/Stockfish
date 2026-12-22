@@ -29,6 +29,7 @@
     #include <immintrin.h>
 #endif
 
+#include "attacks.h"
 #include "bitboard.h"
 #include "misc.h"
 #include "position.h"
@@ -419,7 +420,8 @@ MovePicker::MovePicker(const Position&              p,
                        const CapturePieceToHistory* cph,
                        const PieceToHistory**       ch,
                        const SharedHistories*       sh,
-                       int                          pl) :
+                       int                          pl,
+                       Square                       prev) :
     pos(p),
     mainHistory(mh),
     lowPlyHistory(lph),
@@ -428,7 +430,8 @@ MovePicker::MovePicker(const Position&              p,
     sharedHistory(sh),
     ttMove(ttm),
     depth(d),
-    ply(pl) {
+    ply(pl),
+    prevSq(prev) {
 
     first_stage = pos.checkers() ? EVASION : depth > 0 ? GOOD_CAPTURE : QSEARCH;
 
@@ -468,6 +471,40 @@ ExtMove* MovePicker::generate_and_score() {
           pos.threats_by(KNIGHT) | pos.threats_by(BISHOP) | threatByLesser[KNIGHT];
         threatByLesser[QUEEN] = pos.threats_by(ROOK) | threatByLesser[ROOK];
         threatByLesser[KING]  = 0;
+    }
+
+    // Our pieces that stand badly: attacked and undefended, attacked by the piece that has just
+    // moved, or tied to an attacked piece (its ward) as the only defender.
+    [[maybe_unused]] Bitboard hanging = 0, attackedByPrev = 0, soleDefenders = 0;
+    [[maybe_unused]] Square   ward[SQUARE_NB];
+    if constexpr (Type == QUIETS)
+    {
+        const Bitboard ourPieces = pos.pieces(us);
+
+        for (Bitboard b = ourPieces & ~pos.pieces(KING) & pos.threats_by(ALL_PIECES); b;)
+        {
+            const Square   s         = pop_lsb(b);
+            const Bitboard defenders = pos.attackers_to(s) & ourPieces;
+
+            if (!defenders)
+                hanging |= s;
+            else if (!more_than_one(defenders))
+            {
+                const Square d = lsb(defenders);
+                if (!(soleDefenders & d)
+                    || PieceValue[pos.piece_on(s)] > PieceValue[pos.piece_on(ward[d])])
+                    ward[d] = s;
+                soleDefenders |= d;
+            }
+        }
+
+        if (prevSq != SQ_NONE && (pos.pieces(~us) & prevSq))
+        {
+            const PieceType pt = type_of(pos.piece_on(prevSq));
+            attackedByPrev     = ourPieces
+                           & (pt == PAWN ? Attacks::attacks_bb(PAWN, prevSq, ~us)
+                                         : Attacks::attacks_bb(pt, prevSq, pos.pieces()));
+        }
     }
 
     const MoveList<Type> ml(pos);  // move generation
@@ -522,9 +559,17 @@ ExtMove* MovePicker::generate_and_score() {
             if (lph)
                 value += 8 * (*lph)[m.raw()] / (1 + ply);
 
-            // bonus for checks
-            if ((pos.check_squares(pt) & to) && pos.see_ge(m, -75))
-                value += 16384 + (pt == ROOK) * 6000;
+            // bonus for checks, penalty if they lose material
+            if (pos.check_squares(pt) & to)
+                value += pos.see_ge(m, -75) ? 16384 + (pt == ROOK) * 6000 : -30000;
+
+            // bonus for moving a piece that stands badly, penalty for leaving the ward
+            value += ScaledPieceValue<20>[pt] * (bool(hanging & from) + bool(attackedByPrev & from));
+            if ((soleDefenders & from) && m.type_of() != CASTLING
+                && !(ward[from]
+                     & (pt == PAWN ? Attacks::attacks_bb(PAWN, to, us)
+                                   : Attacks::attacks_bb(pt, to, pos.pieces() ^ from))))
+                value -= 40 * PieceValue[pos.piece_on(ward[from])];
 
             m.value = value;
         }
