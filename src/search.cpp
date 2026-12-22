@@ -1126,7 +1126,8 @@ Value Search::Worker::search(
 
         Value futilityMargin = futilityMult * depth
                              - (2790 * improving + 316 * opponentWorsening) * futilityMult / 1024
-                             + std::abs(correctionValue) / 234075 + 6;
+                             + std::abs(correctionValue) / 234075 + 6
+                             + std::max(20 * (nmpMinPly - ss->ply), 0);
 
         if (futilityEval - futilityMargin >= beta)
             return (702 * beta + 322 * futilityEval) / 1024;
@@ -1141,7 +1142,8 @@ Value Search::Worker::search(
 
         // Null move dynamic reduction based on depth
         // Odd threads reduce one ply less
-        Depth R = 7 + depth / 3 + std::clamp((ss->staticEval - beta) / 261, 0, ss->ply / 2)
+        Value trustedEval = std::min(ss->staticEval, eval);
+        Depth R = 7 + depth / 3 + std::clamp((trustedEval - beta) / 261, 0, ss->ply / 2)
                 - int(threadIdx & 1);
         R -= seekMate * R / 2;
         do_null_move(pos, ss);
