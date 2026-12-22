@@ -1139,7 +1139,7 @@ Value Search::Worker::search(
     }
 
     // Step 10. Null move search with verification search
-    if (!rootNode && (ss - 1)->currentMove != Move::null()
+    if (cutNode
         && ss->staticEval + 50 * ss->priorNMPFailHigh >= beta - 14 * depth - 46 * improving + 368
         && !excludedMove && pos.non_pawn_material(us) && ss->ply >= nmpMinPly && beta >= -2028)
     {
@@ -1185,7 +1185,7 @@ Value Search::Worker::search(
         // If the null move search only just failed low, a real move is likely
         // to hold beta, so search the rest of the node one ply shallower, or
         // two plies shallower from depth 12 and up.
-        else if (cutNode && nullValue >= beta - 57 && depth >= 2)
+        else if (nullValue >= beta - 57 && depth >= 2)
             depth -= 1 + (depth >= 12);
     }
 
