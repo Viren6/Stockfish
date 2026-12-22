@@ -102,6 +102,7 @@ IndexType K32H3::make_index(Color perspective, Square s, Piece pc, Square ksq) {
     return IndexType(s) ^ offsets[perspective * SQUARE_NB + ksq][pc];
 }
 
+#ifdef USE_AVX512ICL
 // Get a list of indices for recently changed features
 
 void K32H3::append_changed_indices(
@@ -116,6 +117,41 @@ void K32H3::append_changed_indices(
     if (diff.add_sq != SQ_NONE)
         added.push_back(make_index(perspective, diff.add_sq, diff.add_pc, ksq));
 }
+
+#else
+
+void K32H3::list_changed_rows(Color             perspective,
+                              Square            ksq,
+                              const DiffType&   diff,
+                              const WeightType* weights,
+                              RowLists&         lists,
+                              bool              takeBack) {
+    const auto row = [&](Square s, Piece pc) {
+        return RowLists::row(weights, make_index(perspective, s, pc, ksq));
+    };
+
+    if (takeBack)
+    {
+        *lists.added++ = row(diff.from, diff.pc);
+        if (diff.to != SQ_NONE)
+            *--lists.removed = row(diff.to, diff.pc);
+        if (diff.remove_sq != SQ_NONE)
+            *lists.added++ = row(diff.remove_sq, diff.remove_pc);
+        if (diff.add_sq != SQ_NONE)
+            *--lists.removed = row(diff.add_sq, diff.add_pc);
+        return;
+    }
+
+    *--lists.removed = row(diff.from, diff.pc);
+    if (diff.to != SQ_NONE)
+        *lists.added++ = row(diff.to, diff.pc);
+    if (diff.remove_sq != SQ_NONE)
+        *--lists.removed = row(diff.remove_sq, diff.remove_pc);
+    if (diff.add_sq != SQ_NONE)
+        *lists.added++ = row(diff.add_sq, diff.add_pc);
+}
+
+#endif
 
 int K32H3::block(const Position& pos, Color perspective) {
     return pos.count<QUEEN>(~perspective) ? 2 : bool(pos.pieces(ROOK, QUEEN));

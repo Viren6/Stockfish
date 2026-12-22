@@ -439,86 +439,107 @@ void FullThreats::append_changed_indices_both(Square          white_ksq,
 
 #else
 
-void FullThreats::append_changed_indices(Color                   perspective,
-                                         Square                  ksq,
-                                         const DiffType&         diff,
-                                         IndexList&              removed,
-                                         IndexList&              added,
-                                         const ThreatWeightType* prefetchBase,
-                                         IndexType               prefetchStride) {
-    const unsigned orient    = OrientTBL[ksq] ^ (56 * perspective);
-    const unsigned pair_swap = 0x88 * perspective;
-    const auto*    lut1_flat = &threat_luts.lut1[0][0];
+namespace {
 
-    for (const auto& dirty : diff.list)
-    {
-        const u32      raw   = dirty.raw();
-        const unsigned from  = u8(raw) ^ orient;
-        const unsigned to    = u8(raw >> 8) ^ orient;
-        const unsigned pair  = u8(raw >> 16);
-        const auto&    plut2 = threat_luts.lut2[(pair >> 4) & 7];
+// Number of a feature = that of the first one for the two pieces + that of the squares within the
+// block of the attacking piece. Both parts are stored times 4, and what is left over says whether
+// there is such a feature: not if the sum has bit 1 set. Two pieces of the same type threaten each
+// other, and of these two threats only the one downwards is a feature.
+struct alignas(64) RowTables {
+    std::array<u32, PIECE_NB * PIECE_NB>                   pieces{};   // [attacked][attacker]
+    std::array<u16, PIECE_TYPE_NB * SQUARE_NB * SQUARE_NB> squares{};  // [attacker's type][from][to]
+};
 
-        const IndexType index = lut1_flat[pair ^ pair_swap][from < to] + plut2[from][to];
+constexpr RowTables row_tables = [] {
+    RowTables t{};
 
-        if (prefetchBase)
-            prefetch<PrefetchRw::READ, PrefetchLoc::LOW>(reinterpret_cast<const void*>(
-              reinterpret_cast<uintptr_t>(prefetchBase) + uintptr_t(index) * prefetchStride));
+    for (Piece attacker : AllPieces)
+        for (Piece attacked : AllPieces)
+        {
+            const auto& first  = threat_luts.lut1[attacker][attacked];  // [from < to]
+            const bool  none   = first[0] == FullThreats::Dimensions;
+            const bool  mutual = first[0] != first[1];
 
-        if (raw >> 31)
-            added.push_back_if_lt(index, Dimensions);
-        else
-            removed.push_back_if_lt(index, Dimensions);
-    }
+            t.pieces[attacked * PIECE_NB + attacker] = none ? 2 : 4 * first[0] + mutual;
+        }
+
+    for (int pt = PAWN; pt <= QUEEN; ++pt)
+        for (int from = 0; from < SQUARE_NB; ++from)
+            for (int to = 0; to < SQUARE_NB; ++to)
+                t.squares[(pt * SQUARE_NB + from) * SQUARE_NB + to] =
+                  u16(4 * threat_luts.lut2[pt][from][to] + (from < to));
+
+    return t;
+}();
+
+// What to change in a record so that it shows the board as a perspective sees it: the squares are
+// turned and mirrored, the pieces of the opponent are the black ones.
+u32 view_of(Color perspective, Square ksq) {
+    const u32 orientation = OrientTBL[ksq] ^ (56 * perspective);
+
+    return (orientation << DirtyThreat::PcSqOffset) | (orientation << DirtyThreat::ThreatenedSqOffset)
+         | (8 * perspective << DirtyThreat::PcOffset)
+         | (8 * perspective << DirtyThreat::ThreatenedPcOffset);
 }
 
-void FullThreats::append_changed_indices_both(Square                  white_ksq,
-                                              Square                  black_ksq,
-                                              const DiffType&         diff,
-                                              IndexList&              white_removed,
-                                              IndexList&              white_added,
-                                              IndexList&              black_removed,
-                                              IndexList&              black_added,
-                                              const ThreatWeightType* prefetchBase,
-                                              IndexType               prefetchStride) {
-    const unsigned w_orient  = OrientTBL[white_ksq];
-    const unsigned b_orient  = OrientTBL[black_ksq] ^ 56;
-    const auto*    lut1_flat = &threat_luts.lut1[0][0];
+// No branches but the loop itself: what is listed where is a surprise
+template<int N>
+sf_always_inline void list_changed_rows_impl(const u32 (&views)[N],
+                                             const DirtyThreatList& list,
+                                             const ThreatWeightType* weights,
+                                             RowLists* const (&lists)[N],
+                                             bool takeBack) {
+    static_assert(DirtyThreat::ThreatenedSqOffset == 0 && DirtyThreat::PcSqOffset == 6
+                  && DirtyThreat::PcOffset == 12 && DirtyThreat::ThreatenedPcOffset == 16);
 
-    for (const auto& dirty : diff.list)
+    const i8 **removed[N], **added[N];
+    for (int i = 0; i < N; ++i)
+        removed[i] = lists[i]->removed, added[i] = lists[i]->added;
+
+    for (const auto& dirty : list)
     {
-        const u32      raw   = dirty.raw();
-        const unsigned from  = u8(raw);
-        const unsigned to    = u8(raw >> 8);
-        const unsigned pair  = u8(raw >> 16);
-        const auto&    plut2 = threat_luts.lut2[(pair >> 4) & 7];
+        const u32   raw = dirty.raw();
+        const usize add = (raw >> 31) ^ u32(takeBack);
 
-        const unsigned  w_from      = from ^ w_orient;
-        const unsigned  w_to        = to ^ w_orient;
-        const IndexType white_index = lut1_flat[pair][w_from < w_to] + plut2[w_from][w_to];
-
-        const unsigned  b_from      = from ^ b_orient;
-        const unsigned  b_to        = to ^ b_orient;
-        const IndexType black_index = lut1_flat[pair ^ 0x88][b_from < b_to] + plut2[b_from][b_to];
-
-        if (prefetchBase)
+        UNROLLED_FOR (int i = 0; i < N; ++i)
         {
-            prefetch<PrefetchRw::READ, PrefetchLoc::LOW>(reinterpret_cast<const void*>(
-              reinterpret_cast<uintptr_t>(prefetchBase) + uintptr_t(white_index) * prefetchStride));
-            prefetch<PrefetchRw::READ, PrefetchLoc::LOW>(reinterpret_cast<const void*>(
-              reinterpret_cast<uintptr_t>(prefetchBase) + uintptr_t(black_index) * prefetchStride));
-        }
+            const u32 view  = raw ^ views[i];
+            const u32 index = row_tables.squares[view & 0x7fff] + row_tables.pieces[u8(view >> 12)];
 
-        if (raw >> 31)
-        {
-            white_added.push_back_if_lt(white_index, Dimensions);
-            black_added.push_back_if_lt(black_index, Dimensions);
-        }
-        else
-        {
-            white_removed.push_back_if_lt(white_index, Dimensions);
-            black_removed.push_back_if_lt(black_index, Dimensions);
+            const i8* row = RowLists::row(weights, index / 4);
+            prefetch<PrefetchRw::READ, PrefetchLoc::LOW>(row);
+
+            const usize valid = ~index >> 1 & 1;
+            removed[i][-1]    = row;
+            *added[i]         = row;
+            added[i] += valid & add;
+            removed[i] -= valid & ~add;
         }
     }
+
+    for (int i = 0; i < N; ++i)
+        lists[i]->removed = removed[i], lists[i]->added = added[i];
+}
+
+}  // namespace
+
+void FullThreats::list_changed_rows(Color                   perspective,
+                                    Square                  ksq,
+                                    const DiffType&         diff,
+                                    const ThreatWeightType* weights,
+                                    RowLists&               lists,
+                                    bool                    takeBack) {
+    list_changed_rows_impl<1>({view_of(perspective, ksq)}, diff.list, weights, {&lists}, takeBack);
+}
+
+void FullThreats::list_changed_rows_both(Square                  white_ksq,
+                                         Square                  black_ksq,
+                                         const DiffType&         diff,
+                                         const ThreatWeightType* weights,
+                                         RowLists&               white_lists,
+                                         RowLists&               black_lists) {
+    list_changed_rows_impl<2>({view_of(WHITE, white_ksq), view_of(BLACK, black_ksq)}, diff.list,
+                              weights, {&white_lists, &black_lists}, false);
 }
 
 #endif
