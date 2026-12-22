@@ -160,14 +160,12 @@ using PawnHistory = DynStats<AtomicStats<i16, 8192, PIECE_NB, SQUARE_NB>, PAWN_H
 template<typename T, int D>
 struct CorrectionBundle {
     StatsEntry<T, D, true> pawn[2];  // Indexed by queen exists
-    StatsEntry<T, D, true> minor;
     StatsEntry<T, D, true> nonPawnWhite;
     StatsEntry<T, D, true> nonPawnBlack;
 
     void fill(T val) {
         pawn[0]      = val;
         pawn[1]      = val;
-        minor        = val;
         nonPawnWhite = val;
         nonPawnBlack = val;
     }
@@ -218,13 +216,6 @@ struct SharedHistories {
     }
     const auto& pawn_correction_entry(const Position& pos) const {
         return correctionHistory[pos.pawn_key() & sizeMinus1];
-    }
-
-    auto& minor_piece_correction_entry(const Position& pos) {
-        return correctionHistory[pos.minor_piece_key() & sizeMinus1];
-    }
-    const auto& minor_piece_correction_entry(const Position& pos) const {
-        return correctionHistory[pos.minor_piece_key() & sizeMinus1];
     }
 
     template<Color c>
