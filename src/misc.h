@@ -530,11 +530,14 @@ void move_to_front(std::vector<T>& vec, Predicate pred) {
 
 #if defined(__GNUC__)
     #define sf_always_inline inline __attribute__((always_inline))
+    #define sf_never_inline __attribute__((noinline))
 #elif defined(_MSC_VER)
     #define sf_always_inline __forceinline
+    #define sf_never_inline __declspec(noinline)
 #else
     // plain inline for other compilers
     #define sf_always_inline inline
+    #define sf_never_inline
 #endif
 
 #if defined(__clang__)
@@ -575,10 +578,13 @@ void move_to_front(std::vector<T>& vec, Predicate pred) {
 
 #ifdef __clang__
     #define UNROLLED_FOR(...) _Pragma("clang loop unroll(full)") for (__VA_ARGS__)
+    #define ROLLED_FOR(...) _Pragma("clang loop unroll(disable)") for (__VA_ARGS__)
 #elif defined(__GNUC__)
     #define UNROLLED_FOR(...) _Pragma("GCC unroll 32") for (__VA_ARGS__)
+    #define ROLLED_FOR(...) _Pragma("GCC unroll 1") for (__VA_ARGS__)
 #else
     #define UNROLLED_FOR(...) for (__VA_ARGS__)
+    #define ROLLED_FOR(...) for (__VA_ARGS__)
 #endif
 
 void set_console_utf8();
