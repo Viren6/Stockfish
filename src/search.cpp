@@ -1399,8 +1399,10 @@ moves_loop:  // When in check, search starts here
                 int corrValAdj   = std::abs(correctionValue) / 201447;
                 int doubleMargin = -6 + 191 * PvNode - 161 * !ttCapture - corrValAdj
                                  - 383 * ttMoveHistory / 32768;
-                int tripleMargin = 70 + 267 * PvNode - 198 * !ttCapture + 79 * ss->ttPv - corrValAdj
-                                 - (ss->ply > rootDepth) * 42;
+                int tripleMargin =
+                  70 + 267 * PvNode - 198 * !ttCapture + 79 * ss->ttPv - corrValAdj
+                  - (ss->ply > rootDepth) * 42
+                  + (!PvNode && !ttCapture && cutNode && ttData.is_pv && depth >= 11) * 104;
 
                 // Compare the size of the singular search tree with size expected for
                 // this depth, normalized by the typical spread at that depth.
