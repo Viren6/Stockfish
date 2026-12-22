@@ -1640,7 +1640,6 @@ void Position::do_null_move() {
 
     // Remaining fields are recomputed, invalidated or overwritten below.
     std::memcpy(st, previousSt, offsetof(StateInfo, blockersForKing));
-    st->piecePlacement = previousSt->piecePlacement;
 
 
     if (st->epSquare != SQ_NONE)
