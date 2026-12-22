@@ -1565,7 +1565,8 @@ moves_loop:  // When in check, search starts here
                     value = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, newDepth, !cutNode);
 
                 // Post LMR continuation history updates
-                update_continuation_histories(ss, movedPiece, move.to_sq(), 1305);
+                update_continuation_histories(ss, movedPiece, move.to_sq(),
+                                              1252 + std::clamp(int(value - beta), 0, 200));
             }
         }
 
