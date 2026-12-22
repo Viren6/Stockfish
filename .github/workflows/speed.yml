@@ -1,0 +1,74 @@
+# How much faster is one version than another that searches the same nodes? Measured on GitHub's own
+# machines: Apple M1, Neoverse N2, Intel Coffee Lake, the x86 server of the day, Windows.
+# Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself.
+name: speed
+on:
+  push:
+    branches: [ speedtest ]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: speed
+  cancel-in-progress: true
+env:
+  OLD: v3
+  NEW: v4
+jobs:
+  speed:
+    name: ${{ matrix.c.name }}
+    runs-on: ${{ matrix.c.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        c:
+          - { name: "Apple M1, clang", os: macos-15, arch: apple-silicon, comp: clang, sh: bash }
+          - { name: "Neoverse N2, g++", os: ubuntu-24.04-arm, arch: armv8-dotprod, comp: gcc, sh: bash }
+          - { name: "Neoverse N2, clang", os: ubuntu-24.04-arm, arch: armv8-dotprod, comp: clang, sh: bash }
+          - { name: "Intel Mac, bmi2, clang", os: macos-15-intel, arch: x86-64-bmi2, comp: clang, sh: bash }
+          - { name: "x86 server, bmi2, g++", os: ubuntu-24.04, arch: x86-64-bmi2, comp: gcc, sh: bash }
+          - { name: "x86 server, avx2, g++", os: ubuntu-24.04, arch: x86-64-avx2, comp: gcc, sh: bash }
+          - { name: "x86 server, sse41, g++", os: ubuntu-24.04, arch: x86-64-sse41-popcnt, comp: gcc, sh: bash }
+          - { name: "x86 server, its best type, g++", os: ubuntu-24.04, arch: native, comp: gcc, sh: bash }
+          - { name: "Windows, bmi2, mingw g++", os: windows-2025, arch: x86-64-bmi2, comp: mingw, sh: "msys2 {0}" }
+    defaults:
+      run:
+        shell: ${{ matrix.c.sh }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { path: tool, persist-credentials: false }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { path: old, ref: "${{ env.OLD }}", persist-credentials: false }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { path: new, ref: "${{ env.NEW }}", persist-credentials: false }
+      - name: Compiler for Windows
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@e9898307ac31d1a803454791be09ab9973336e1c # v2.31.1
+        with: { msystem: mingw64, install: mingw-w64-x86_64-gcc make git python }
+      - name: Profile tools for clang on Linux
+        if: runner.os == 'Linux' && matrix.c.comp == 'clang'
+        run: sudo apt-get update && sudo apt-get install -y clang lld llvm
+      - name: The machine
+        run: |
+          uname -a; lscpu 2>/dev/null || sysctl -n machdep.cpu.brand_string hw.ncpu 2>/dev/null || head -20 /proc/cpuinfo
+      # Two programs of each version, trained with two different profiles: a compiler places the code anew every time,
+      # and that alone is worth up to one per cent.
+      - name: Build both with their profile, twice
+        run: |
+          mkdir -p bin
+          (cd old/src && make net) && cp old/src/nn-*.nnue new/src/
+          for s in 13 12; do
+            for d in old new; do
+              (cd $d/src && make -j4 profile-build ARCH=${{ matrix.c.arch }} COMP=${{ matrix.c.comp }} PGOBENCH="./stockfish bench 16 1 $s" > ../build.log 2>&1) || {
+                echo "::error title=build of $d::$(tail -8 $d/build.log | tr '\n' ' ' | cut -c1-900)"; tail -30 $d/build.log; exit 1; }
+              X=; [ -e $d/src/stockfish.exe ] && X=.exe
+              mv $d/src/stockfish$X bin/$d$s$X
+            done
+          done
+      - name: Measure
+        env:
+          NAME: ${{ matrix.c.name }}
+        run: |
+          X=; [ -e bin/old13.exe ] && X=.exe
+          python3 tool/pairs.py 40 13 bin/old13$X bin/new13$X bin/old12$X bin/new12$X
