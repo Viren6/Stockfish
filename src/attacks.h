@@ -247,6 +247,14 @@ sf_always_inline constexpr Bitboard attacks_bb(PieceType pt, Square s, Color c =
     return pt == PAWN ? PseudoAttacks[c][s] : PseudoAttacks[pt][s];
 }
 
+// Attacks of a knight, bishop, rook, queen or king without a branch: apart from
+// the knight's jumps they are all among those of a queen
+inline Bitboard piece_attacks_bb(PieceType pt, Square s, Bitboard occupied) {
+
+    const auto [bishop, rook] = both_attacks_bb(s, occupied);
+    return (bishop | rook | -Bitboard(pt == KNIGHT)) & PseudoAttacks[pt][s];
+}
+
 // Returns the attacks by the given piece
 // assuming the board is occupied according to the passed Bitboard.
 // Sliding piece attacks do not continue past an occupied square.
