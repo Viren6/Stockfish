@@ -625,7 +625,7 @@ bool Search::Worker::iterative_deepening() {
               1.544);
 
             double reduction =
-              (1.468 + mainThread->previousTimeReduction) / (2.284 * timeReduction);
+              (1.468 + mainThread->previousTimeReduction) / (2.0 * timeReduction);
 
             // Age out and update PV variability metric
             totBestMoveChanges /= 2;
