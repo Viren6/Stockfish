@@ -135,6 +135,19 @@ Value to_corrected_static_eval(const Value v, const int cv) {
     return std::clamp(v + cv / 131072, VALUE_TB_LOSS_IN_MAX_PLY + 1, VALUE_TB_WIN_IN_MAX_PLY - 1);
 }
 
+// The static value two plies up knows something about this position that its own value v does not
+Value lean_on_line(const Stack* ss, const Value v) {
+    const auto known = [](const Stack* s) {
+        return s->currentMove.is_ok() && !s->inCheck && is_valid(s->staticEval);
+    };
+
+    if (!known(ss - 1) || !known(ss - 2))
+        return v;
+
+    return std::clamp(v + 80 * ((ss - 2)->staticEval - v) / 1024, VALUE_TB_LOSS_IN_MAX_PLY + 1,
+                      VALUE_TB_WIN_IN_MAX_PLY - 1);
+}
+
 bool supports_eval_adjustment(const TTData& ttData, Value staticEval) {
     return is_valid(ttData.value)
         && (ttData.bound & (ttData.value > staticEval ? BOUND_LOWER : BOUND_UPPER));
@@ -962,8 +975,9 @@ Value Search::Worker::search(
         unadjustedStaticEval = ttHit && is_valid(ttData.eval) ? ttData.eval : evaluate(pos);
         ss->staticEval       = to_corrected_static_eval(unadjustedStaticEval, correctionValue);
         // ttValue can be used as a better position evaluation
-        eval =
-          ttHit && supports_eval_adjustment(ttData, ss->staticEval) ? ttData.value : ss->staticEval;
+        eval = ttHit && supports_eval_adjustment(ttData, ss->staticEval)
+               ? ttData.value
+               : lean_on_line(ss, ss->staticEval);
 
         // Static evaluation is saved as it was before adjustment by correction history
         if (!ttHit)
@@ -1133,6 +1147,9 @@ Value Search::Worker::search(
         Value futilityMargin = futilityMult * depth
                              - (2790 * improving + 316 * opponentWorsening) * futilityMult / 1024
                              + std::abs(correctionValue) / 234075 + 6;
+
+        // The static value errs in proportion to its size
+        futilityMargin += (std::min(std::abs(futilityEval), 1000) - 210) * 140 / 1024;
 
         if (futilityEval - futilityMargin >= beta)
             return (702 * beta + 322 * futilityEval) / 1024;
@@ -1485,6 +1502,9 @@ moves_loop:  // When in check, search starts here
 
         u64 nodeCount = rootNode ? u64(nodes) : 0;
 
+        const int pawnHist =
+          capture ? 0 : int(sharedHistory.pawn_entry(pos)[movedPiece][move.to_sq()]);
+
         // Step 17. Make the move
         do_move(pos, move, givesCheck, capture, *ss);
 
@@ -1542,6 +1562,13 @@ moves_loop:  // When in check, search starts here
 
             if (!capture && !is_decisive(alpha))
                 r += 3 * std::clamp(alpha - eval, -64, 96);
+
+            // Decrease reduction for quiet moves that did well with this pawn structure
+            if (!capture)
+                r -= 110 * (pawnHist - 750) / 1024;
+
+            // Reduce less with many pieces on the board
+            r -= 30 * (pos.count<ALL_PIECES>() - 17);
 
             // Scale up reductions for expected ALL nodes
             if (allNode)
@@ -2136,7 +2163,7 @@ void update_continuation_histories(Stack* ss, Piece pc, Square to, int bonus) {
       {{1, 511}, {2, 345}, {3, 151}, {4, 257}, {6, 203}}};
 
     // Multipliers for positive history consistency
-    constexpr int CMHCMultipliers[] = {95, 98, 113, 108, 123, 119};
+    constexpr int CMHCMultipliers[] = {83, 91, 111, 110, 130, 131};
     int           positiveCount     = 0;
 
     for (const auto [i, weight] : conthist_bonuses)
