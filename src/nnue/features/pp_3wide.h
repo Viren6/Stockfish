@@ -44,6 +44,7 @@ class PP_3Wide {
 
     static void append_active_indices(Color perspective, const Position& pos, IndexList& active);
 
+#ifdef USE_AVX512ICL
     static void append_changed_indices(Color                   perspective,
                                        Square                  ksq,
                                        const DiffType&         diff,
@@ -61,6 +62,22 @@ class PP_3Wide {
                                             IndexList&              black_added,
                                             const ThreatWeightType* prefetchBase   = nullptr,
                                             IndexType               prefetchStride = 0);
+#else
+    // As in FullThreats
+    static void list_changed_rows(Color                   perspective,
+                                  Square                  ksq,
+                                  const DiffType&         diff,
+                                  const ThreatWeightType* weights,
+                                  RowLists&               lists,
+                                  bool                    takeBack);
+
+    static void list_changed_rows_both(Square                  white_ksq,
+                                       Square                  black_ksq,
+                                       const DiffType&         diff,
+                                       const ThreatWeightType* weights,
+                                       RowLists&               white_lists,
+                                       RowLists&               black_lists);
+#endif
 };
 
 }  // namespace Stockfish::Eval::NNUE::Features
