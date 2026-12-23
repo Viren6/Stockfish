@@ -96,6 +96,7 @@ using vec_i8_t = __m256i;
     #define vec_unpacklo_8(a, b) _mm512_unpacklo_epi8(a, b)
     #define vec_unpackhi_8(a, b) _mm512_unpackhi_epi8(a, b)
     #define vec_maddubs_16(a, b) _mm512_maddubs_epi16(a, b)
+    #define vec_broadcast_32(a) _mm512_set1_epi32(a)
     #define vec_xor(a, b) _mm512_xor_si512(a, b)
 
     #define vec_nnz(a) _mm512_cmpgt_epi32_mask(a, _mm512_setzero_si512())
@@ -124,6 +125,7 @@ using vec_i8_t = __m128i;
     #define vec_unpacklo_8(a, b) _mm256_unpacklo_epi8(a, b)
     #define vec_unpackhi_8(a, b) _mm256_unpackhi_epi8(a, b)
     #define vec_maddubs_16(a, b) _mm256_maddubs_epi16(a, b)
+    #define vec_broadcast_32(a) _mm256_set1_epi32(a)
     #define vec_xor(a, b) _mm256_xor_si256(a, b)
 
     #define vec_nnz(a) \
@@ -154,6 +156,7 @@ using vec_i8_t = u64;
 
     #ifdef USE_SSSE3
         #define vec_maddubs_16(a, b) _mm_maddubs_epi16(a, b)
+        #define vec_broadcast_32(a) _mm_set1_epi32(a)
         #define vec_nnz(a) \
             _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(a, _mm_setzero_si128())))
     #endif

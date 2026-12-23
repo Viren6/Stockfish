@@ -24,6 +24,7 @@
 #include <cstring>
 #include <new>
 #include <type_traits>  // IWYU pragma: keep
+#include <utility>
 
 #include "../bitboard.h"
 #include "../misc.h"
@@ -328,18 +329,23 @@ sf_always_inline void increment_index(IndexType& j) { j += Tiling::TileHeight; }
 
 // The tile loops below walk all changed weight rows together, one tile at a time,
 // and the hardware prefetcher doesn't keep up with that many rows. Prefetch the
-// next tile of a row while its current tile is being added. On a row's last tile
-// this hits the next row, which is harmless since prefetches never fault. Rows of
-// only two tiles (AVX-512) get no lead time from this and are faster without it,
-// and so are AMD Zen 1/2, which only get builds without pext.
+// next tile of a row while its current tile is being added. Behind the last tile of
+// a row lies another row, and lines of it in the cache would only be in the way: the
+// last tile is followed by itself. Rows of only two tiles (AVX-512) get no lead time
+// from this and are faster without it, and so are AMD Zen 1/2, which only get builds
+// without pext.
+[[maybe_unused]] sf_always_inline IndexType next_tile(IndexType j) {
+    return std::min(j + Tiling::TileHeight, Dimensions - Tiling::TileHeight);
+}
+
     #if defined(USE_PEXT)
-sf_always_inline void prefetch_next_tile(const i8* data) {
+sf_always_inline void prefetch_tile(const i8* row, usize j) {
     if constexpr (Dimensions / Tiling::TileHeight > 2)
         for (IndexType k = 0; k < Tiling::TileHeight; k += CacheLineSize)
-            prefetch(data + Tiling::TileHeight + k);
+            prefetch(row + j + k);
 }
     #else
-[[maybe_unused]] void prefetch_next_tile(const i8*) {}
+[[maybe_unused]] void prefetch_tile(const i8*, usize) {}
     #endif
 
     #if !defined(USE_PAIRED_WIDENING_ADD)
@@ -389,7 +395,7 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
     }
     #elif defined(USE_SSE2) && !defined(__wasm__) && !defined(__VSX__)
     static_assert(Tiling::NumRegs % 2 == 0);
-    prefetch_next_tile(data);
+    prefetch_tile(data - j, next_tile(j));
     const vec_t zero = vec_zero();
     UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
     {
@@ -449,12 +455,13 @@ append_rows(const i8** rows, const u16* indices, int size, const i8* weights) {
 
 #if defined(USE_PAIRED_WIDENING_ADD)
 
-// The signs of the rows of a list are read here, beginning at MaxRows less the number of rows
-// to subtract
+// The signs of a row and the next one of a list, one byte each and both of them twice, as 32 bits
+// can be spread over a vector by the load alone. The signs of a list are read here, beginning at
+// MaxRows less the number of rows to subtract.
 alignas(CacheLineSize) constexpr auto RowSigns = [] {
-    std::array<i8, 2 * MaxRows + 2> signs{};
+    std::array<i32, 2 * MaxRows + 1> signs{};
     for (int i = 0; i < int(signs.size()); ++i)
-        signs[i] = i < MaxRows ? -1 : +1;
+        signs[i] = i + 1 < MaxRows ? -1 : i < MaxRows ? 0x01FF01FF : 0x01010101;
     return signs;
 }();
 
@@ -466,21 +473,46 @@ alignas(CacheLineSize) constexpr auto ZeroRow = [] {
     return row;
 }();
 
+// One vector of a tile of weights. Each is used twice, and GCC would rather load it twice as well,
+// which makes the loads the bottleneck. A volatile load is done once, but GCC adds up its address
+// with an instruction of its own, up to eight for a pair of rows. A load can do that itself.
+template<int K>
+sf_always_inline vec_t load_weights(const i8* row, usize j) {
+    #if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__) && !defined(USE_AVX512)
+    vec_t       weights;
+    const auto& whole = *reinterpret_cast<const i8(*)[Dimensions]>(row);  // what the load may read
+        #if defined(USE_AVX2)
+    asm("vmovdqa %c3(%1,%2), %0"
+        : "=x"(weights)
+        : "r"(row), "r"(j), "i"(K * sizeof(vec_t)), "m"(whole));
+        #else
+    asm("movdqa %c3(%1,%2), %0"
+        : "=x"(weights)
+        : "r"(row), "r"(j), "i"(K * sizeof(vec_t)), "m"(whole));
+        #endif
+    return weights;
+    #else
+    return reinterpret_cast<const volatile vec_t*>(row + j)[K];
+    #endif
+}
+
 // Adds two rows with their signs, one unpack and one maddubs for each half. The weights are
 // stored with an offset of 128, as maddubs wants one unsigned operand.
-sf_always_inline Tile apply_row_pair(Tile acc, const i8* row0, const i8* row1, vec_t signs) {
-    static_assert(Tiling::NumRegs % 2 == 0);
-    prefetch_next_tile(row0);
-    prefetch_next_tile(row1);
-    UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
-    {
-        // Volatile: both weights are used twice, and GCC would rather load them twice as well,
-        // which makes the loads the bottleneck
-        const vec_t w0 = *(reinterpret_cast<const volatile vec_t*>(row0) + k / 2);
-        const vec_t w1 = *(reinterpret_cast<const volatile vec_t*>(row1) + k / 2);
-        acc[k]         = vec_add_16(acc[k], vec_maddubs_16(vec_unpacklo_8(w0, w1), signs));
-        acc[k + 1]     = vec_add_16(acc[k + 1], vec_maddubs_16(vec_unpackhi_8(w0, w1), signs));
-    }
+template<int... K>
+sf_always_inline Tile apply_row_pair(Tile      acc,
+                                     const i8* row0,
+                                     const i8* row1,
+                                     usize     j,
+                                     vec_t     signs,
+                                     std::integer_sequence<int, K...>) {
+    static_assert(2 * sizeof...(K) == Tiling::NumRegs);
+    const auto apply = [&](auto k) {
+        const vec_t w0 = load_weights<k>(row0, j);
+        const vec_t w1 = load_weights<k>(row1, j);
+        acc[2 * k]     = vec_add_16(acc[2 * k], vec_maddubs_16(vec_unpacklo_8(w0, w1), signs));
+        acc[2 * k + 1] = vec_add_16(acc[2 * k + 1], vec_maddubs_16(vec_unpackhi_8(w0, w1), signs));
+    };
+    (apply(std::integral_constant<int, K>{}), ...);
     return acc;
 }
 
@@ -520,7 +552,7 @@ sf_never_inline void update_accumulator(const i16* from, i16* to, RowLists& list
     rows[count] = ZeroRow.data();
     count += count & 1;
 
-    const i8*   signs  = &RowSigns[MaxRows - removed];
+    const i32*  signs  = &RowSigns[MaxRows - removed];
     const vec_t offset = vec_set_16(i16(128 * (2 * removed - count)));
 
     ROLLED_FOR (IndexType j = 0; j < Dimensions; increment_index(j))
@@ -529,11 +561,14 @@ sf_never_inline void update_accumulator(const i16* from, i16* to, RowLists& list
         UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; ++k)
             acc[k] = vec_add_16(acc[k], offset);
 
+        const usize tile = j, next = next_tile(j);
+
         ROLLED_FOR (int i = 0; i < count; i += 2)
         {
-            i16 pair;
-            std::memcpy(&pair, signs + i, sizeof(pair));
-            acc = apply_row_pair(acc, rows[i] + j, rows[i + 1] + j, vec_set_16(pair));
+            prefetch_tile(rows[i], next);
+            prefetch_tile(rows[i + 1], next);
+            acc = apply_row_pair(acc, rows[i], rows[i + 1], tile, vec_broadcast_32(signs[i]),
+                                 std::make_integer_sequence<int, Tiling::NumRegs / 2>{});
         }
 
         store_tile(j, to, acc);
