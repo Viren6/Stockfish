@@ -295,7 +295,7 @@ sf_never_inline void MovePicker::generate_and_score() {
 
     const int n = count = int(generate<Type>(pos, moves) - moves);
 
-    const Bitboard threats = n ? pos.threats_by(ALL_PIECES) : 0;
+    [[maybe_unused]] const Bitboard threats = n ? pos.threats_by(ALL_PIECES) : 0;
 
     const auto* mainHist = Type == EVASIONS ? &(*mainHistory)[pos.side_to_move()] : nullptr;
     const auto* ch0      = Type == EVASIONS ? &continuation_history(1) : nullptr;
@@ -318,7 +318,7 @@ sf_never_inline void MovePicker::generate_and_score() {
         else if (pos.capture_stage(m))
             value = PieceValue[capturedPiece] + CaptureBonus;
         else
-            value = (*mainHist)[bool(threats & to)][m.raw()] + (*ch0)[pos.moved_piece(m)][to];
+            value = (*mainHist)[m.raw()] + (*ch0)[pos.moved_piece(m)][to];
 
         keys[i] = KeyScale * value - i;
         best    = std::max(best, keys[i]);
@@ -398,16 +398,13 @@ sf_never_inline void MovePicker::generate_quiets() {
         const __m512i threatsTo   = byte(m, threats);
         const __m512i threatsFrom = byte(from, threats);
         const __m512i setsFrom    = byte(from, checks);
-        const u16     attacked    = bits(threatsTo, 1 << 7);
 
         const __m512i cell =
           _mm512_ternarylogic_epi32(_mm512_permutexvar_epi32(pc, table(RowStart)),
                                     _mm512_permutexvar_epi8(m, slots), _mm512_set1_epi32(63), 0xF8);
 
         // histories
-        const __m512i entry =
-          _mm512_mask_or_epi32(m, attacked, m, _mm512_set1_epi32(UINT_16_HISTORY_SIZE));
-        const __m512i main = look_up(mainHist, entry);
+        const __m512i main = look_up(mainHist, m);
 
         __m512i value = _mm512_add_epi32(look_up(sums.rows, cell), _mm512_slli_epi32(main, 1));
 
@@ -541,7 +538,7 @@ sf_never_inline void MovePicker::generate_quiets() {
         {
             const Square to    = pop_lsb(b);
             const usize  m     = 65 * usize(to) - 64 * step;
-            const int    value = sums[sums.cell(PAWN, to)] + 2 * mainHist[attacked >> to & 1][m];
+            const int    value = sums[sums.cell(PAWN, to)] + 2 * mainHist[m];
 
             moves[n] = Move(u16(m));
             keys[n]  = KeyScale * value - int(n);
@@ -573,7 +570,7 @@ sf_never_inline void MovePicker::generate_quiets() {
             const Move m = Move::make<PROMOTION>(from, to, pt);
 
             moves[n] = m;
-            keys[n]  = KeyScale * (value + 2 * mainHist[attacked >> to & 1][m.raw()]) - int(n);
+            keys[n]  = KeyScale * (value + 2 * mainHist[m.raw()]) - int(n);
             best     = std::max(best, keys[n]);
             ++n;
         }
@@ -612,13 +609,13 @@ sf_never_inline void MovePicker::generate_quiets() {
             const int  base    = standing(pt, from);
             const int  start[] = {base, base - penalty};
             const auto origin  = usize(Move(from, SQ_A1).raw());
-            const auto mainRow = std::array{&mainHist[0][origin], &mainHist[1][origin]};
+            const auto mainRow = &mainHist[origin];
 
             for (Bitboard b = targets; b; ++n)
             {
-                const Square to    = pop_lsb(b);
-                const int    value = start[lesser >> to & 1] + sums[sums.cell(pt, to)]
-                                + 2 * mainRow[attacked >> to & 1][to];
+                const Square to = pop_lsb(b);
+                const int    value =
+                  start[lesser >> to & 1] + sums[sums.cell(pt, to)] + 2 * mainRow[to];
 
                 moves[n] = Move(u16(origin + to));
                 keys[n]  = KeyScale * value - int(n);
@@ -646,9 +643,9 @@ sf_never_inline void MovePicker::generate_quiets() {
 
             if (!(Attacks::between_bb(ksq, to) & attacked) && !(pinned & rookSquare))
             {
-                const Move m     = Move::make<CASTLING>(ksq, rookSquare);
-                const int  value = standing(KING, ksq) + sums[sums.cell(KING, rookSquare)]
-                                + 2 * mainHist[attacked >> rookSquare & 1][m.raw()];
+                const Move m = Move::make<CASTLING>(ksq, rookSquare);
+                const int  value =
+                  standing(KING, ksq) + sums[sums.cell(KING, rookSquare)] + 2 * mainHist[m.raw()];
 
                 moves[n] = m;
                 keys[n]  = KeyScale * value - int(n);
