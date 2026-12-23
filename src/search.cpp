@@ -152,19 +152,6 @@ Value to_corrected_static_eval(const Value v, const int cv) {
                       VALUE_TB_WIN_IN_MAX_PLY - 1);
 }
 
-// The static value two plies up knows something about this position that its own value v does not
-Value lean_on_line(const Stack* ss, const Value v) {
-    const auto known = [](const Stack* s) {
-        return s->currentMove.is_ok() && !s->inCheck && is_valid(s->staticEval);
-    };
-
-    if (!known(ss - 1) || !known(ss - 2))
-        return v;
-
-    return std::clamp(v + divide<1024>(80 * ((ss - 2)->staticEval - v)),
-                      VALUE_TB_LOSS_IN_MAX_PLY + 1, VALUE_TB_WIN_IN_MAX_PLY - 1);
-}
-
 bool supports_eval_adjustment(const TTData& ttData, Value staticEval) {
     return is_valid(ttData.value)
         && (ttData.bound & (ttData.value > staticEval ? BOUND_LOWER : BOUND_UPPER));
@@ -999,8 +986,7 @@ Value Search::Worker::search(
         unadjustedStaticEval = is_valid(ttData.eval) ? ttData.eval : evaluate(pos);
         ss->staticEval       = to_corrected_static_eval(unadjustedStaticEval, correctionValue);
         // ttValue can be used as a better position evaluation
-        eval = supports_eval_adjustment(ttData, ss->staticEval) ? ttData.value
-                                                                : lean_on_line(ss, ss->staticEval);
+        eval = supports_eval_adjustment(ttData, ss->staticEval) ? ttData.value : ss->staticEval;
 
         // Static evaluation is saved as it was before adjustment by correction history
         if (!ttHit)
