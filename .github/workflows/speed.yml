@@ -1,5 +1,5 @@
-# Where does the time go on ARM? Three versions of one program (master, speedups, v5), two kinds of machine, sampled address by address.
-# Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself; two jobs of about ten minutes.
+# What is each patch in the folder patches worth in speed on ARM? Two kinds of machine, programs in turns on every core.
+# Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself; two jobs of about twelve minutes.
 name: speed
 on:
   push:
@@ -11,58 +11,28 @@ concurrency:
   group: speed
   cancel-in-progress: true
 jobs:
-  profile:
+  race:
     name: ${{ matrix.c.name }}
     runs-on: ${{ matrix.c.os }}
-    timeout-minutes: 14
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         c:
-          - { name: "Neoverse, clang", id: neoverse-clang, os: ubuntu-24.04-arm, arch: armv8-dotprod, comp: clang, what: "master speedups v5", race: "master=bin/master speedups=bin/speedups v5=bin/v5 v5_copy=bin/v5_copy", rounds: 24 }
-          - { name: "Apple, clang", id: apple-clang, os: macos-15, arch: apple-silicon, comp: clang, what: "master speedups v5", race: "master=bin/master speedups=bin/speedups v5=bin/v5", rounds: 24 }
+          - { name: "Neoverse, clang", id: neoverse-clang, os: ubuntu-24.04-arm, arch: armv8-dotprod, comp: clang, train: "13,12", places: 4 }
+          - { name: "Apple, clang", id: apple-clang, os: macos-15, arch: apple-silicon, comp: clang, train: "13,12", places: 3 }
     defaults:
       run:
         shell: bash
     steps:
+      - name: Clock
+        run: echo "T0=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with: { path: tool, persist-credentials: false }
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with: { path: master, ref: 2f24354ca86b97ebfad8914584080d611c80e1c5, persist-credentials: false }
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with: { path: speedups, ref: 20b8d48188728f37fd367147701e791284cba0bc, persist-credentials: false }
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with: { path: v5, ref: 74fe2af2be30d9fdad5e223023a95f2f2b941282, persist-credentials: false }
-      - name: Tools
-        run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get update -q > /dev/null
-            sudo apt-get install -y -q clang lld llvm > /dev/null
-            sudo apt-get install -y -q "linux-tools-$(uname -r)" > /dev/null || sudo apt-get install -y -q linux-tools-azure > /dev/null || sudo apt-get install -y -q linux-tools-generic > /dev/null || true
-            sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 || true
-          fi
-      # -g only adds a description for the reader of the profile, the code stays the same
-      - name: Build, each with its own profile
-        run: |
-          mkdir -p bin
-          for d in ${{ matrix.c.what }}; do
-            t=$SECONDS
-            if [ "$RUNNER_OS" = macOS ]; then export LDFLAGS="-Wl,-object_path_lto,$PWD/$d/src/lto.o"; fi
-            (cd $d/src && CXXFLAGS=-g make -j4 profile-build ARCH=${{ matrix.c.arch }} COMP=${{ matrix.c.comp }} > ../build.log 2>&1) || {
-              echo "::error title=build of $d::$(tail -8 $d/build.log | tr '\n' ' ' | tr -d '%' | cut -c1-1500)"; tail -40 $d/build.log; exit 1; }
-            if [ "$RUNNER_OS" = macOS ]; then dsymutil $d/src/stockfish -o bin/$d.dSYM || true; fi
-            mv $d/src/stockfish bin/$d
-            echo "$d built in $((SECONDS - t)) s"
-          done
-          for d in master v5; do cp bin/$d bin/${d}_copy; done
-      - name: The machine and its counters
-        run: python3 tool/facts.py --runs=2 $(for d in ${{ matrix.c.what }}; do echo $d=bin/$d; done)
-      - name: Speed of all together
-        run: python3 tool/latin.py --rounds=${{ matrix.c.rounds }} --bench="16 1 13" --notice="speed on ${{ matrix.c.id }}" --mixed ${{ matrix.c.race }}
-      - name: Where master spends its time
-        run: python3 tool/prof.py master=bin/master
-      - name: Where speedups spends its time
-        if: contains(matrix.c.what, 'speedups')
-        run: python3 tool/prof.py speedups=bin/speedups
-      - name: Where v5 spends its time
-        run: python3 tool/prof.py v5=bin/v5
+        with: { path: base, ref: 74fe2af2be30d9fdad5e223023a95f2f2b941282, persist-credentials: false }
+      - name: Profile tools for clang on Linux
+        if: runner.os == 'Linux' && matrix.c.comp == 'clang'
+        run: sudo apt-get update -q > /dev/null && sudo apt-get install -y -q clang lld llvm > /dev/null
+      - name: Build and race
+        run: python3 tool/patches.py --id=${{ matrix.c.id }} --arch=${{ matrix.c.arch }} --comp=${{ matrix.c.comp }} --train=${{ matrix.c.train }} --places=${{ matrix.c.places }} --limit=780 base $(ls tool/patches/*.diff)
