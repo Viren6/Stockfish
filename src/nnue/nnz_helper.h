@@ -184,7 +184,7 @@ struct NNZInfo {
         void record2(SIMD::vec_t neurons1, SIMD::vec_t neurons2) {
             using namespace SIMD;
 
-        #ifdef USE_NEON
+            #ifdef USE_NEON
             alignas(16) static constexpr u16 Mask8[8] = {1, 16, 2, 32, 4, 64, 8, 128};
 
             uint32x4_t n1 = vreinterpretq_u32_s16(neurons1);
@@ -198,11 +198,11 @@ struct NNZInfo {
             const uint16x8_t bits = vandq_u16(packed, vld1q_u16(Mask8));
 
             *out++ = vaddvq_u16(bits);
-        #elif defined(__wasm__)
+            #elif defined(__wasm__)
             __m128i packed = _mm_packus_epi32(neurons1, neurons2);
             packed         = _mm_packs_epi16(packed, packed);
             *out++         = ~_mm_movemask_epi8(_mm_cmpeq_epi8(packed, _mm_setzero_si128()));
-        #else
+            #else
             auto m1 = vec_nnz(neurons1);
             auto m2 = vec_nnz(neurons2);
 
@@ -218,7 +218,7 @@ struct NNZInfo {
                 memcpy(out, &m2, bytes);
                 out += bytes;
             }
-        #endif
+            #endif
         }
         #elif defined(VECTOR)
         void record2(SIMD::vec_t, SIMD::vec_t) {}

@@ -282,9 +282,9 @@ void FullThreats::list_active_rows(Color                   perspective,
 // if the piece stands on the n-th square of the files a to d. The last term has a closed form for
 // sliders and is a popcount of 8 jumps for knights.
 struct alignas(64) ThreatVectorTables {
-    std::array<u8, 64> knightValid{};  // [from]: which of the 8 jumps stay on the board
-    std::array<u8, 64> knightBelow{};  // [(to - from) % 64]: the jumps to lower squares than this
-    std::array<u8, 64> restKnight{}, restBishop{}, restPawn{};
+    std::array<u8, 64>  knightValid{};  // [from]: which of the 8 jumps stay on the board
+    std::array<u8, 64>  knightBelow{};  // [(to - from) % 64]: the jumps to lower squares than this
+    std::array<u8, 64>  restKnight{}, restBishop{}, restPawn{};
     std::array<u8, 128> slot{};  // [attacker type][attacked], bit 7: excluded
     std::array<u8, 16>  isRook{}, isBishop{}, isKnight{}, isPawn{};
     std::array<u16, 16> scale{};  // [attacker type]: factor of slot | slope << 8
@@ -422,10 +422,9 @@ void FullThreats::list_changed_rows(Color                   perspective,
 
         // Rook moves below the target. Same rank: the squares of the file below this rank and
         // those to the left. Other ranks: the file, and the whole rank if it is above that.
-        const __m256i rank  = _mm256_add_epi8(toFile, right);
-        const __m256i file  = _mm256_sub_epi8(_mm256_and_si256(_mm256_cmpgt_epi8(toRank, fromRank),
-                                                               _mm256_set1_epi8(6)),
-                                              right);
+        const __m256i rank = _mm256_add_epi8(toFile, right);
+        const __m256i file = _mm256_sub_epi8(
+          _mm256_and_si256(_mm256_cmpgt_epi8(toRank, fromRank), _mm256_set1_epi8(6)), right);
         const __m256i rooks = _mm256_add_epi8(
           toRank, _mm256_ternarylogic_epi32(sameRank, rank, file, 0xCA));  // sameRank ? rank : file
 
@@ -450,17 +449,16 @@ void FullThreats::list_changed_rows(Color                   perspective,
 
         const __m256i bishopPart = _mm256_and_si256(
           _mm256_add_epi8(bishops, lut64(t.restBishop, from)), lut(t.isBishop, attacker));
-        __m256i small = _mm256_ternarylogic_epi32(
-          bishopPart, _mm256_add_epi8(knights, lut64(t.restKnight, from)),
-          lut(t.isKnight, attacker), 0xF8);  // a | (b & c)
-        small =
-          _mm256_ternarylogic_epi32(small, _mm256_add_epi8(pawns, lut64(t.restPawn, from)),
-                                    lut(t.isPawn, attacker), 0xF8);
+        __m256i small =
+          _mm256_ternarylogic_epi32(bishopPart, _mm256_add_epi8(knights, lut64(t.restKnight, from)),
+                                    lut(t.isKnight, attacker), 0xF8);  // a | (b & c)
+        small = _mm256_ternarylogic_epi32(small, _mm256_add_epi8(pawns, lut64(t.restPawn, from)),
+                                          lut(t.isPawn, attacker), 0xF8);
         small = _mm256_add_epi8(small, _mm256_and_si256(rooks, lut(t.isRook, attacker)));
 
-        const __m256i slot = _mm512_castsi512_si256(_mm512_permutex2var_epi8(
-          _mm512_load_si512(t.slot.data()), _mm512_castsi256_si512(pieces),
-          _mm512_load_si512(t.slot.data() + 64)));
+        const __m256i slot = _mm512_castsi512_si256(
+          _mm512_permutex2var_epi8(_mm512_load_si512(t.slot.data()), _mm512_castsi256_si512(pieces),
+                                   _mm512_load_si512(t.slot.data() + 64)));
 
         // Pieces of the same type attack each other: the threat to the lower square counts
         const __mmask32 excluded =

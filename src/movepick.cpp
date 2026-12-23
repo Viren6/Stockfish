@@ -58,10 +58,10 @@ enum Stages : i8 {
 namespace {
 
 // Weights of the order of quiet moves, used by both versions of the scoring below
-constexpr int LesserWeight       = 20;     // times the piece: attacked by a lesser piece
-constexpr int HangingWeight      = 20;     // times the piece: attacked and not defended
-constexpr int PrevWeight         = 20;     // times the piece: attacked by the piece just moved
-constexpr int WardWeight         = 40;     // times the piece that loses its only defender
+constexpr int LesserWeight       = 20;  // times the piece: attacked by a lesser piece
+constexpr int HangingWeight      = 20;  // times the piece: attacked and not defended
+constexpr int PrevWeight         = 20;  // times the piece: attacked by the piece just moved
+constexpr int WardWeight         = 40;  // times the piece that loses its only defender
 constexpr int CheckBonus         = 16384;
 constexpr int RookCheckBonus     = 6000;
 constexpr int LosingCheckPenalty = 30000;
@@ -153,17 +153,20 @@ constexpr int mask_bit(int pt) { return 1 << (7 - pt); }
 
 alignas(64) constexpr auto RowStart = by_piece([](int pt) { return SQUARE_NB * pt; });
 template<int Weight>
-alignas(64) constexpr auto PieceWeight =
-  by_piece([](int pt) { return pt <= QUEEN ? Weight * PieceValue[pt] : 0; });
-alignas(64) constexpr auto CheckScore =
-  by_piece([](int pt) { return CheckBonus + (pt == ROOK) * RookCheckBonus; });
-alignas(64) constexpr auto CheckBit =
-  by_piece([](int pt) { return pt >= PAWN && pt <= QUEEN ? mask_bit(pt) : 0; });
-alignas(64) constexpr auto LesserBits = by_piece([](int pt) {
+alignas(64) constexpr auto PieceWeight = by_piece([](int pt) {
+    return pt <= QUEEN ? Weight * PieceValue[pt] : 0;
+});
+alignas(64) constexpr auto CheckScore  = by_piece([](int pt) {
+    return CheckBonus + (pt == ROOK) * RookCheckBonus;
+});
+alignas(64) constexpr auto CheckBit    = by_piece([](int pt) {
+    return pt >= PAWN && pt <= QUEEN ? mask_bit(pt) : 0;
+});
+alignas(64) constexpr auto LesserBits  = by_piece([](int pt) {
     return pt == KNIGHT || pt == BISHOP ? mask_bit(PAWN)
-         : pt == ROOK                   ? mask_bit(PAWN) | mask_bit(KNIGHT) | mask_bit(BISHOP)
-         : pt == QUEEN ? mask_bit(PAWN) | mask_bit(KNIGHT) | mask_bit(BISHOP) | mask_bit(ROOK)
-                       : 0;
+          : pt == ROOK                   ? mask_bit(PAWN) | mask_bit(KNIGHT) | mask_bit(BISHOP)
+          : pt == QUEEN ? mask_bit(PAWN) | mask_bit(KNIGHT) | mask_bit(BISHOP) | mask_bit(ROOK)
+                        : 0;
 });
 #else
 // The sums 2 * pawnHistory + continuation histories for the moves of one side. A type of piece and
@@ -286,8 +289,8 @@ sf_never_inline void MovePicker::generate_and_score() {
 
         int value;
         if constexpr (Type == CAPTURES)
-            value = capture_entry(*captureHistory, pos, m, threats)
-                  + ScaledPieceValue<7>[capturedPiece];
+            value =
+              capture_entry(*captureHistory, pos, m, threats) + ScaledPieceValue<7>[capturedPiece];
 
         else if (pos.capture_stage(m))
             value = PieceValue[capturedPiece] + CaptureBonus;
@@ -347,10 +350,10 @@ sf_never_inline void MovePicker::generate_quiets() {
             continue;
 
         // A pawn protects a square from where a pawn of the other color would attack it
-        const Piece pc                = Piece(pos.piece_on(lsb(d)) ^ 8);
-        defender[i]                   = d;
-        leaving[i]                    = ~Attacks::piece_attacks_bb(pc, s, pos.pieces() ^ d);
-        wardPenalty[TableSize + i]    = penalty;
+        const Piece pc             = Piece(pos.piece_on(lsb(d)) ^ 8);
+        defender[i]                = d;
+        leaving[i]                 = ~Attacks::piece_attacks_bb(pc, s, pos.pieces() ^ d);
+        wardPenalty[TableSize + i] = penalty;
     }
 
     // The six [piece][to] tables are summed up row by row for every type of piece there is.
@@ -389,8 +392,8 @@ sf_never_inline void MovePicker::generate_quiets() {
     {
         const u16     valid = u16(_bzhi_u32(0xFFFF, std::min(n - i, 16)));
         const __m512i zero  = _mm512_setzero_si512();
-        const __m512i m     = _mm512_cvtepu16_epi32(
-          _mm256_loadu_si256(reinterpret_cast<const __m256i*>(moves + i)));
+        const __m512i m =
+          _mm512_cvtepu16_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(moves + i)));
 
         // Byte lookups use the lowest six bits of an index, those of 16 numbers the lowest four
         const auto byte = [](__m512i index, __m512i bytes) {
@@ -407,9 +410,9 @@ sf_never_inline void MovePicker::generate_quiets() {
         const __m512i setsFrom    = byte(from, checks);
         const u16     attacked    = bits(threatsTo, 1 << 7);
 
-        const __m512i cell = _mm512_ternarylogic_epi32(
-          _mm512_permutexvar_epi32(pc, table(RowStart)), _mm512_permutexvar_epi8(m, slots),
-          _mm512_set1_epi32(63), 0xF8);
+        const __m512i cell =
+          _mm512_ternarylogic_epi32(_mm512_permutexvar_epi32(pc, table(RowStart)),
+                                    _mm512_permutexvar_epi8(m, slots), _mm512_set1_epi32(63), 0xF8);
 
         // histories
         __m512i       value = _mm512_mask_i32gather_epi32(zero, valid, cell, sums.rows, 4);
@@ -449,9 +452,8 @@ sf_never_inline void MovePicker::generate_quiets() {
         value =
           _mm512_mask_add_epi32(value, bits(setsFrom, HangingBit), value,
                                 _mm512_permutexvar_epi32(pc, table(PieceWeight<HangingWeight>)));
-        value =
-          _mm512_mask_add_epi32(value, bits(setsFrom, PrevBit), value,
-                                _mm512_permutexvar_epi32(pc, table(PieceWeight<PrevWeight>)));
+        value = _mm512_mask_add_epi32(value, bits(setsFrom, PrevBit), value,
+                                      _mm512_permutexvar_epi32(pc, table(PieceWeight<PrevWeight>)));
 
         // penalty for leaving the ward
         const __m512i d    = byte(from, defenderOf);
@@ -523,17 +525,14 @@ sf_never_inline void MovePicker::generate_quiets() {
     }
 
     if (prevSq != SQ_NONE && (pos.pieces(~us) & prevSq))
-        attackedByPrev =
-          ours & Attacks::piece_attacks_bb(pos.piece_on(prevSq), prevSq, occupied);
+        attackedByPrev = ours & Attacks::piece_attacks_bb(pos.piece_on(prevSq), prevSq, occupied);
 
     // The first cells of our pieces
     const Piece     none = make_piece(us, NO_PIECE_TYPE);
-    const QuietSums sums{&sharedHistory->pawn_entry(pos)[none][SQ_A1],
-                         &continuation_history(1)[none][SQ_A1],
-                         &continuation_history(2)[none][SQ_A1],
-                         &continuation_history(3)[none][SQ_A1],
-                         &continuation_history(4)[none][SQ_A1],
-                         &continuation_history(6)[none][SQ_A1]};
+    const QuietSums sums{
+      &sharedHistory->pawn_entry(pos)[none][SQ_A1], &continuation_history(1)[none][SQ_A1],
+      &continuation_history(2)[none][SQ_A1],        &continuation_history(3)[none][SQ_A1],
+      &continuation_history(4)[none][SQ_A1],        &continuation_history(6)[none][SQ_A1]};
 
     // Bonus for a piece that is attacked by a lesser one, hangs or is attacked by the last move
     const auto standing = [&](PieceType pt, Square from) {
@@ -639,11 +638,11 @@ sf_never_inline void MovePicker::generate_quiets() {
         {
             const Square from    = pop_lsb(free ? free : tied);
             Bitboard     targets = ~occupied
-#ifdef USE_AVX2
+    #ifdef USE_AVX2
                              & Attacks::piece_attacks_bb(make_piece(us, pt), from, occupied);
-#else
+    #else
                              & Attacks::attacks_bb(pt, from, occupied);
-#endif
+    #endif
             if (pinned & from)
                 targets &= Attacks::line_bb(ksq, from);
             if (pt == KING)
@@ -860,7 +859,7 @@ dispatch:
         goto dispatch;
 
     case GOOD_CAPTURE :
-    good_capture:
+good_capture:
         if (const Move move = select([&](Move m, int score) {
                 if (pos.see_ge(m, divide<18>(-score)))
                     return true;

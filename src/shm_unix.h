@@ -239,10 +239,10 @@ inline UniqueFd create_huge_memfd() noexcept {
     union {
         cmsghdr header;
         char    bytes[CMSG_SPACE(sizeof(int))];
-    } control = {};
-    char    byte = 0;
-    iovec   iov  = {&byte, 1};
-    msghdr  msg  = {};
+    } control          = {};
+    char   byte        = 0;
+    iovec  iov         = {&byte, 1};
+    msghdr msg         = {};
     msg.msg_iov        = &iov;
     msg.msg_iovlen     = 1;
     msg.msg_control    = control.bytes;
@@ -277,7 +277,8 @@ inline UniqueFd create_huge_memfd() noexcept {
     do
         received = recvmsg(ours.get(), &msg, MSG_CMSG_CLOEXEC);
     while (received < 0 && errno == EINTR);
-    while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {}
+    while (waitpid(child, nullptr, 0) < 0 && errno == EINTR)
+    {}
 
     cmsghdr* cmsg = received > 0 ? CMSG_FIRSTHDR(&msg) : nullptr;
     if (!cmsg || cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS)
@@ -599,7 +600,7 @@ class SharedMemory {
             if (creator)
             {
 #if defined(MFD_CLOEXEC)
-                // Failed to get it from a peer (no peers, or only dead peers), so create
+                    // Failed to get it from a peer (no peers, or only dead peers), so create
     #ifdef HAS_HUGE_TMPFS
                 // From Linux 6.1 on there is MADV_COLLAPSE, and no need for a child process
                 if (madvise(nullptr, 0, MADV_COLLAPSE) != 0)
@@ -639,7 +640,8 @@ class SharedMemory {
             // The creator collapses before writing, to avoid faulting in and then copying every small
             // page. The memory lives as long as any process uses it, so those that come later ask
             // again for the huge pages that could not be had before.
-            detail::collapse_to_huge_pages(reinterpret_cast<char*>(mapped_mem), MappedSize, creator);
+            detail::collapse_to_huge_pages(reinterpret_cast<char*>(mapped_mem), MappedSize,
+                                           creator);
 #endif
 
             // Creator is responsible for initialization

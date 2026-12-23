@@ -103,7 +103,7 @@ void AccumulatorStack::reset() noexcept {
 
 Dirties& AccumulatorStack::push(const Position& pos) noexcept {
     assert(size < MaxSize);
-    auto& st = accumulators[size];
+    auto& st       = accumulators[size];
     st.blockBefore = PSQFeatureSet::block_state(pos);
 #ifndef USE_AVX512ICL
     new (&st.dirtyThreats) DirtyThreats;
@@ -237,7 +237,7 @@ void AccumulatorStack::backward_update_incremental(Color                     per
     {
         ensure_dirty_threats(accumulators[next + 1]);
         update_accumulator_incremental(perspective, featureTransformer, ksq, psqBlock,
-                                              accumulators[next], accumulators[next + 1]);
+                                       accumulators[next], accumulators[next + 1]);
     }
 
     assert(accumulators[end].computed(perspective));
@@ -408,19 +408,19 @@ template<int sign>
 sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile acc, const i8* data) {
     static_assert(sign == +1 || sign == -1);
     [[maybe_unused]] auto* column = reinterpret_cast<const vec_i8_t*>(data);
-    #ifdef USE_NEON
-        #ifdef __GNUC__
+        #ifdef USE_NEON
+            #ifdef __GNUC__
     // One address for the whole tile instead of an index for each vector, so that the
     // weights can be loaded two vectors at a time
     asm("" : "+r"(column));
-        #endif
+            #endif
     UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
     {
         vec_i8_t weights = column[k / 2];
-        #ifdef __GNUC__
+            #ifdef __GNUC__
         // Both halves are used, and GCC would load the lower one a second time
         asm("" : "+w"(weights));
-        #endif
+            #endif
         if constexpr (sign == +1)
         {
             acc[k]     = vaddw_s8(acc[k], vget_low_s8(weights));
@@ -432,7 +432,7 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
             acc[k + 1] = vsubw_high_s8(acc[k + 1], weights);
         }
     }
-    #elif defined(USE_LSX) && !defined(USE_LASX)
+        #elif defined(USE_LSX) && !defined(USE_LASX)
     UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
     {
         if constexpr (sign == +1)
@@ -448,7 +448,7 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
             acc[k + 1]           = vec_sub_16(acc[k + 1], __lsx_vexth_h_b(weight));
         }
     }
-    #elif defined(USE_SSE2) && !defined(__wasm__) && !defined(__VSX__)
+        #elif defined(USE_SSE2) && !defined(__wasm__) && !defined(__VSX__)
     static_assert(Tiling::NumRegs % 2 == 0);
     prefetch_tile(data - j + next_tile(j));
     const vec_t zero = vec_zero();
@@ -470,13 +470,13 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
             acc[k + 1] = vec_sub_16(acc[k + 1], hi);
         }
     }
-    #else
+        #else
     UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; ++k)
         if constexpr (sign == +1)
             acc[k] = vec_add_16(acc[k], vec_convert_8_16(column[k]));
         else
             acc[k] = vec_sub_16(acc[k], vec_convert_8_16(column[k]));
-    #endif
+        #endif
     return acc;
 }
     #endif
@@ -779,8 +779,8 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
     lists[1].list_turned(lists[0], removed, added, OrientTBL[ksq[WHITE]] == OrientTBL[ksq[BLACK]]);
     *lists[1].added = *lists[1].removed;  // one more is fetched if their number is odd
 
-    update_accumulator(computed.accumulation[first].data(),
-                       target_state.accumulation[first].data(), lists[0], &lists[1]);
+    update_accumulator(computed.accumulation[first].data(), target_state.accumulation[first].data(),
+                       lists[0], &lists[1]);
     update_accumulator(computed.accumulation[second].data(),
                        target_state.accumulation[second].data(), lists[1]);
     target_state.set_computed(first);
@@ -840,10 +840,9 @@ struct TwoMoves {
                   _mm512_xor_si512(pieces, _mm512_set1_epi8(char(pc << shift))),
                   _mm512_set1_epi8(char(0xF << shift)), 0xF8);  // a | (b & c)
             };
-            const __mmask64 all = _bzhi_u64(~u64(0), end - begin);
-            const __mmask64 left =
-              _mm512_mask_test_epi8_mask(all, other(from, 4), other(from, 4))
-              & _mm512_mask_test_epi8_mask(all, other(dest, 0), other(dest, 0));
+            const __mmask64 all  = _bzhi_u64(~u64(0), end - begin);
+            const __mmask64 left = _mm512_mask_test_epi8_mask(all, other(from, 4), other(from, 4))
+                                 & _mm512_mask_test_epi8_mask(all, other(dest, 0), other(dest, 0));
 
             _mm512_storeu_si512(threats.from.data() + n, _mm512_maskz_compress_epi8(left, from));
             _mm512_storeu_si512(threats.to.data() + n, _mm512_maskz_compress_epi8(left, dest));
@@ -882,10 +881,8 @@ struct TwoMoves {
         PSQFeatureSet::list_changed_rows(perspective, ksq, second, weights, lists, false);
     }
 
-    void list_other_rows(Color        perspective,
-                         const Square ksq,
-                         const i8*    weights,
-                         RowLists&    lists) const {
+    void
+    list_other_rows(Color perspective, const Square ksq, const i8* weights, RowLists& lists) const {
         ThreatFeatureSet::list_changed_rows(perspective, ksq, threats, weights, lists, false);
         PairFeatureSet::list_changed_rows(perspective, ksq, pawnPairs, weights, lists, false);
     }
@@ -930,8 +927,8 @@ sf_never_inline void update_accumulator_by_two_both(const FeatureTransformer& fe
     lists[1].list_turned(lists[0], removed, added, OrientTBL[ksq[WHITE]] == OrientTBL[ksq[BLACK]]);
     *lists[1].added = *lists[1].removed;
 
-    update_accumulator(computed.accumulation[first].data(),
-                       target_state.accumulation[first].data(), lists[0], &lists[1]);
+    update_accumulator(computed.accumulation[first].data(), target_state.accumulation[first].data(),
+                       lists[0], &lists[1]);
     update_accumulator(computed.accumulation[second].data(),
                        target_state.accumulation[second].data(), lists[1]);
     target_state.set_computed(first);
@@ -1069,8 +1066,7 @@ void update_cache_entry(AccumulatorCaches::Entry&           entry,
     lists.added = append_rows(lists.added, added.begin(), added.ssize(), weights);
 #else
     const auto row = [&](Square sq, Piece pc) {
-        return RowLists::fetched_row(weights,
-                                     PSQFeatureSet::make_index(perspective, sq, pc, ksq));
+        return RowLists::fetched_row(weights, PSQFeatureSet::make_index(perspective, sq, pc, ksq));
     };
 
     for (Bitboard r = removedBB; r;)
@@ -1212,8 +1208,7 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
                                         false);
     PairFeatureSet::list_changed_rows(perspective, ksq, target.dirtyPawnPairs, threatPpBase, lists,
                                       false);
-    update_accumulator(accumulators[idx - 1].accumulation[perspective].data(), toAcc.data(),
-                       lists);
+    update_accumulator(accumulators[idx - 1].accumulation[perspective].data(), toAcc.data(), lists);
 
     // But it has a whole bunch of psq weights for the wrong king bucket or block, which we
     // need to replace, with the help of the cached psq accumulations of both

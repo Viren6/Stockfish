@@ -122,7 +122,7 @@ class AccumulatorStack {
     // on the call stack it would lie in other cache lines at every depth of the search.
     struct {
         alignas(CacheLineSize) TransformedFeatureType features[L1];
-        NNZInfo<L1>                                   nnzInfo;
+        NNZInfo<L1> nnzInfo;
     } transformed;
 
    private:

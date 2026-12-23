@@ -64,15 +64,15 @@ class MovePicker {
     // Whatever works with vectors is not inlined: next_move() would have to align its stack at
     // every call, and lose a register for that
     template<GenType T>
-    void generate_and_score();
-    void generate_quiets();
-    void finish_quiets(int best);
+    void                       generate_and_score();
+    void                       generate_quiets();
+    void                       finish_quiets(int best);
     const PieceToHistory&      continuation_history(int i) const;
     std::array<const char*, 6> history_rows(Piece pc) const;
     void                       prefetch_history_rows() const;
-    int  largest_key_below(int key) const;
-    Move next_in_order();
-    Move next_capture();
+    int                        largest_key_below(int key) const;
+    Move                       next_in_order();
+    Move                       next_capture();
     template<typename Pred>
     Move select(Pred);
     Move best_quiet(int score);
@@ -90,7 +90,7 @@ class MovePicker {
     Stages                       stage;
     Stages                       first_stage;
     int                          threshold;
-    Depth                        depth = 0;
+    Depth                        depth      = 0;
     Square                       prevSq     = SQ_NONE;
     bool                         skipQuiets = false;
 

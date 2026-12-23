@@ -128,10 +128,8 @@ inline void swap_nibble(std::array<u8, 32>& p, Square s1, Square s2) {
 
 // Whether one board becomes the other when the pieces on two squares change places. Not inlined:
 // rarely needed, and the vectors would make the caller align its stack.
-sf_never_inline bool equal_after_swap(const std::array<u8, 32>& a,
-                                      const std::array<u8, 32>& b,
-                                      Square                    s1,
-                                      Square                    s2) {
+sf_never_inline bool
+equal_after_swap(const std::array<u8, 32>& a, const std::array<u8, 32>& b, Square s1, Square s2) {
     auto swapped = a;
     swap_nibble(swapped, s1, s2);
     return swapped == b;
@@ -671,8 +669,7 @@ void Position::set_material_info() const {
     const Bitboard officers      = pieces() ^ pieces(PAWN, KING);
     const Bitboard whiteOfficers = officers & pieces(WHITE);
     const Bitboard blackOfficers = officers & pieces(BLACK);
-    const bool     many =
-      (whiteOfficers & (whiteOfficers - 1)) | (blackOfficers & (blackOfficers - 1));
+    const bool many = (whiteOfficers & (whiteOfficers - 1)) | (blackOfficers & (blackOfficers - 1));
 
     const int stack     = (band * 12 + layout) * 2 + many;
     st->netStack[WHITE] = u8(stack + 6 * (2 * wQueen + bQueen));
@@ -1335,13 +1332,12 @@ struct ThreatVectors {
     void add_sliders(__m512i squares, __m512i board, u64 sliders, u64 victims) {
         assert(popcount(victims) == popcount(sliders) && popcount(victims) <= 8);
 
-        const auto    flip = [](__m512i v) { return _mm512_shuffle_i64x2(v, v, 0b01001110); };
-        const u64     rest = next(sliders);
+        const auto    flip      = [](__m512i v) { return _mm512_shuffle_i64x2(v, v, 0b01001110); };
+        const u64     rest      = next(sliders);
         const __m512i attackers = _mm512_slli_epi16(_mm512_maskz_compress_epi8(sliders, board), 4);
 
-        from   = _mm512_mask_expand_epi8(from, rest, _mm512_maskz_compress_epi8(sliders, squares));
-        to     = _mm512_mask_expand_epi8(to, rest,
-                                         _mm512_maskz_compress_epi8(victims, flip(squares)));
+        from = _mm512_mask_expand_epi8(from, rest, _mm512_maskz_compress_epi8(sliders, squares));
+        to = _mm512_mask_expand_epi8(to, rest, _mm512_maskz_compress_epi8(victims, flip(squares)));
         pieces = _mm512_mask_expand_epi8(
           pieces, rest,
           _mm512_or_si512(attackers, _mm512_maskz_compress_epi8(victims, flip(board))));
@@ -1431,9 +1427,8 @@ struct ThreatSteps {
     }
 };
 
-sf_never_inline void compute_dirty_threats_in_steps(const DirtyPiece& dp,
-                                                    __m512i           board,
-                                                    DirtyThreats&     dts) {
+sf_never_inline void
+compute_dirty_threats_in_steps(const DirtyPiece& dp, __m512i board, DirtyThreats& dts) {
     const bool castling = dp.to != SQ_NONE && dp.add_sq != SQ_NONE;
 
     ThreatSteps steps;

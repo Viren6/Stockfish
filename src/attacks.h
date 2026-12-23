@@ -292,11 +292,11 @@ inline AttackCount count_attacks_bb(Color    c,
 
     // Knights, by the number of squares they move on and where they can arrive
     const __m512i jump = _mm512_setr_epi64(17, 15, 10, 6, 47, 49, 54, 58);
-    const __m512i land = _mm512_setr_epi64(
-      ~(Rank1BB | Rank2BB | FileABB), ~(Rank1BB | Rank2BB | FileHBB),
-      ~(Rank1BB | FileABB | FileBBB), ~(Rank1BB | FileGBB | FileHBB),
-      ~(Rank8BB | Rank7BB | FileHBB), ~(Rank8BB | Rank7BB | FileABB),
-      ~(Rank8BB | FileGBB | FileHBB), ~(Rank8BB | FileABB | FileBBB));
+    const __m512i land =
+      _mm512_setr_epi64(~(Rank1BB | Rank2BB | FileABB), ~(Rank1BB | Rank2BB | FileHBB),
+                        ~(Rank1BB | FileABB | FileBBB), ~(Rank1BB | FileGBB | FileHBB),
+                        ~(Rank8BB | Rank7BB | FileHBB), ~(Rank8BB | Rank7BB | FileABB),
+                        ~(Rank8BB | FileGBB | FileHBB), ~(Rank8BB | FileABB | FileBBB));
     const __m512i jumps =
       _mm512_and_si512(_mm512_rolv_epi64(_mm512_set1_epi64(knights), jump), land);
 

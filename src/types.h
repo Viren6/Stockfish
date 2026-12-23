@@ -310,18 +310,18 @@ struct DirtyPiece {
 
 // Keep track of what threats change on the board (used by NNUE)
 struct DirtyThreat {
-#ifdef USE_AVX512ICL
+    #ifdef USE_AVX512ICL
     static constexpr int PcSqOffset         = 0;
     static constexpr int ThreatenedSqOffset = 8;
     static constexpr int ThreatenedPcOffset = 16;
     static constexpr int PcOffset           = 20;
-#else
+    #else
     // Squares and pieces are read together as positions in two tables, see FullThreats
     static constexpr int ThreatenedSqOffset = 0;
     static constexpr int PcSqOffset         = 6;
     static constexpr int PcOffset           = 12;
     static constexpr int ThreatenedPcOffset = 16;
-#endif
+    #endif
 
     DirtyThreat() { /* don't initialize data */ }
     DirtyThreat(u32 raw) :
@@ -350,7 +350,7 @@ struct DirtyThreat {
 
 using DirtyThreatList = ValueList<DirtyThreat, 96>;
 
-#ifdef USE_AVX512ICL
+    #ifdef USE_AVX512ICL
 // First all threats that are gone, then the new ones. Usually written and read back as whole
 // vectors: a vector that is put together from several stores cannot be loaded before all of them
 // have left the store queue.
@@ -361,11 +361,11 @@ struct alignas(64) DirtyThreats {
     std::array<u8, MaxSize> pieces;    // attacker << 4 | victim
     int                     removed = 0, count = 0;
 };
-#else
+    #else
 struct DirtyThreats {
     DirtyThreatList list;
 };
-#endif
+    #endif
 
 struct DirtyPawnPairs {
     Bitboard before[COLOR_NB];

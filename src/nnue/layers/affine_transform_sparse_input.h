@@ -162,10 +162,10 @@ class AffineTransformSparseInput {
             asm("" : "+r"(col[0]), "+r"(col[1]), "+r"(col[2]), "+r"(col[3]));
     #endif
 
-            __m256i inputs = _mm256_adds_epu8(_mm256_adds_epu8(in[0], in[1]),
-                                              _mm256_adds_epu8(in[2], in[3]));
-            inputs         = _mm256_adds_epu8(inputs, _mm256_shuffle_epi8(inputs, swap));
-            largest        = _mm256_max_epu8(largest, inputs);
+            __m256i inputs =
+              _mm256_adds_epu8(_mm256_adds_epu8(in[0], in[1]), _mm256_adds_epu8(in[2], in[3]));
+            inputs  = _mm256_adds_epu8(inputs, _mm256_shuffle_epi8(inputs, swap));
+            largest = _mm256_max_epu8(largest, inputs);
 
             UNROLLED_FOR (IndexType k = 0; k < NumRegs; ++k)
             {

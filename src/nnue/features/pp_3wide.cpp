@@ -151,9 +151,7 @@ void PP_3Wide::list_changed_rows(Color                   perspective,
     if (before[WHITE] == after[WHITE] && before[BLACK] == after[BLACK])
         return;
 
-    const auto row = [&](IndexType index) {
-        return RowLists::fetched_row<true>(weights, index);
-    };
+    const auto row = [&](IndexType index) { return RowLists::fetched_row<true>(weights, index); };
 
     for_each_pair(perspective, ksq,
                   (after[WHITE] & ~before[WHITE]) | (after[BLACK] & ~before[BLACK]), after[WHITE],

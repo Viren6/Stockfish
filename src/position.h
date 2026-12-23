@@ -67,7 +67,7 @@ struct alignas(64) StateInfo {
 
     // Not copied when making a move (will be recomputed anyhow). A null move keeps the
     // fields up to and including piecePlacement.
-    alignas(64) Key    key;
+    alignas(64) Key key;
     Bitboard           checkersBB;
     std::array<u8, 32> piecePlacement;
     Bitboard           blockersForKing[COLOR_NB];
@@ -123,19 +123,19 @@ class Position {
     Square castling_rook_square(CastlingRights cr) const;
 
     // Checking
-    void     ensure_check_info() const;
-    Bitboard checkers() const;
-    Bitboard blockers_for_king(Color c) const;
-    Bitboard check_squares(PieceType pt) const;
+    void            ensure_check_info() const;
+    Bitboard        checkers() const;
+    Bitboard        blockers_for_king(Color c) const;
+    Bitboard        check_squares(PieceType pt) const;
     const Bitboard* all_check_squares() const;
-    Bitboard pinners(Color c) const;
+    Bitboard        pinners(Color c) const;
 
     // Attacks to/from a given square
-    Bitboard attackers_to(Square s) const;
-    Bitboard attackers_to(Square s, Bitboard occupied) const;
-    void     update_slider_blockers(Color c) const;
-    Bitboard xattacks_by(PieceType pt, Color c, Bitboard occupied) const;
-    Bitboard threats_by(PieceType pt) const;
+    Bitboard        attackers_to(Square s) const;
+    Bitboard        attackers_to(Square s, Bitboard occupied) const;
+    void            update_slider_blockers(Color c) const;
+    Bitboard        xattacks_by(PieceType pt, Color c, Bitboard occupied) const;
+    Bitboard        threats_by(PieceType pt) const;
     const Bitboard* all_threats() const;
 
     // Properties of moves
@@ -161,13 +161,13 @@ class Position {
     Key key() const;
     // For prefetches: the hash key after a move, and that of the pawns or pieces that moved
     std::pair<Key, Key> prefetch_keys(Move m) const;
-    Key material_key() const;
-    int net_stack() const;
-    int net_block(Color perspective) const;
+    Key                 material_key() const;
+    int                 net_stack() const;
+    int                 net_block(Color perspective) const;
 
     const std::array<u8, COLOR_NB>& net_blocks() const;
-    Key pawn_key() const;
-    Key non_pawn_key(Color c) const;
+    Key                             pawn_key() const;
+    Key                             non_pawn_key(Color c) const;
 
     // Other properties of the position
     Color side_to_move() const;
@@ -224,7 +224,7 @@ class Position {
                      DirtyThreats* const dts = nullptr,
                      DirtyPiece* const   dp  = nullptr);
     template<bool AfterMove = false>
-    static Key adjust_key50(Key k, int rule50);
+    static Key           adjust_key50(Key k, int rule50);
     static constexpr u64 placement_bit(Key nonPawnKey) { return u64(1) << (nonPawnKey >> 58); }
 
     // Data members. What every node needs lies in the first four cache lines.

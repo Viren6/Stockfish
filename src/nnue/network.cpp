@@ -117,9 +117,7 @@ void Network::load(const fs::path& rootDirectory, fs::path evalfilePath, EvalFil
             load_external(directory, evalfilePath, evalFile);
 }
 
-int Network::layer_stack(const Position& pos) const {
-    return layerStackIndex[pos.net_stack()];
-}
+int Network::layer_stack(const Position& pos) const { return layerStackIndex[pos.net_stack()]; }
 
 Value Network::evaluate(const Position&    pos,
                         AccumulatorStack&  accumulatorStack,

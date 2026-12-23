@@ -196,11 +196,15 @@ struct RowLists {
     // Lists the rows of threats and pawn pairs that the other side has listed outside of [begin, end),
     // as this one sees them: each is another one of the same block of four. Four at a time, from the
     // inside outwards, where what is written beyond the ends does no harm.
-    void list_turned(const RowLists& other, const i8* const* begin, const i8* const* end, bool sameHalf) {
+    void list_turned(const RowLists&  other,
+                     const i8* const* begin,
+                     const i8* const* end,
+                     bool             sameHalf) {
         const std::uintptr_t change = (sameHalf ? 1 : 3) * RowSize;
         const auto           turn   = [&](const i8** to, const i8* const* from) {
             UNROLLED_FOR (int i = 0; i < 4; ++i)
-                to[i] = reinterpret_cast<const i8*>(reinterpret_cast<std::uintptr_t>(from[i]) ^ change);
+                to[i] =
+                  reinterpret_cast<const i8*>(reinterpret_cast<std::uintptr_t>(from[i]) ^ change);
         };
 
         const i8** const first = removed;
