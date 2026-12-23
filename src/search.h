@@ -344,12 +344,12 @@ class Worker {
     ButterflyHistory mainHistory;
     LowPlyHistory    lowPlyHistory;
 
-    CapturePieceToHistory         captureHistory;
-    ContinuationCorrectionHistory continuationCorrectionHistory;
+    CapturePieceToHistory captureHistory;
 
     alignas(64) TTMoveHistory ttMoveHistory;
     SharedHistories& sharedHistory;
     ContinuationHistory (&continuationHistory)[2][2];
+    ContinuationCorrectionHistory& continuationCorrectionHistory;
 
    private:
     bool iterative_deepening();
