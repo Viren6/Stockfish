@@ -44,7 +44,7 @@ jobs:
           cp -r v5 v5_patch; git apply -p1 --directory=v5_patch --whitespace=nowarn tool/patches/set2.diff
           for d in master speedups v5 v5_patch; do (cd $d/src && make -j2 profile-build ARCH=native COMP=gcc > ../build.log 2>&1 && mv stockfish ../../bin/$d) & done; wait
           for d in master speedups v5 v5_patch; do [ -x bin/$d ] || { echo "::error title=build of $d::$(tail -8 $d/build.log | tr '\n' ' ' | tr -d '%' | cut -c1-1500)"; exit 1; }; done
-          echo "::notice title=build::$(bin/master compiler 2>/dev/null | grep -E 'Compilation arch|Compilation settings|Compiled by' | tr -s ' ' | tr '\n' ' '), built after $SECONDS s"; diff -rq v5/src v5_patch/src | wc -l
+          echo "::notice title=build::$(bin/master compiler 2>/dev/null | grep -E 'Compilation arch|Compilation settings|Compiled by' | tr -s ' ' | tr '\n' ' '), built after $SECONDS s"
       - name: Race
         if: steps.m.outputs.go == 'yes'
         run: python3 tool/latin.py --mixed --rounds=56 --bench="16 1 13" --notice="speed" master=bin/master speedups=bin/speedups v5=bin/v5 v5_patch=bin/v5_patch
