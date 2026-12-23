@@ -1,0 +1,50 @@
+# How fast are the branches on today's servers? Every job gets a machine by chance, says what it is, builds four programs for it and lets them race, one on every core in turns.
+# Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself.
+name: x86
+on:
+  push:
+    branches: [ speedtest ]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: x86
+  cancel-in-progress: true
+jobs:
+  race:
+    name: machine ${{ matrix.n }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 ]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { path: tool, persist-credentials: false }
+      - name: Which machine
+        id: m
+        run: python3 tool/machine.py ${{ matrix.n }}
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        if: steps.m.outputs.go == 'yes'
+        with: { path: master, ref: 2f24354ca86b97ebfad8914584080d611c80e1c5, persist-credentials: false }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        if: steps.m.outputs.go == 'yes'
+        with: { path: speedups, ref: 20b8d48188728f37fd367147701e791284cba0bc, persist-credentials: false }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        if: steps.m.outputs.go == 'yes'
+        with: { path: v5, ref: 74fe2af2be30d9fdad5e223023a95f2f2b941282, persist-credentials: false }
+      - name: Build, each with its own profile
+        if: steps.m.outputs.go == 'yes'
+        run: |
+          mkdir -p bin; for d in master v5; do (cd $d/src && make net > /dev/null 2>&1); done; cp master/src/*.nnue speedups/src/
+          cp -r v5 v5_patch; git apply -p1 --directory=v5_patch --whitespace=nowarn tool/patches/set2.diff
+          for d in master speedups v5 v5_patch; do (cd $d/src && make -j2 profile-build ARCH=native COMP=gcc > ../build.log 2>&1 && mv stockfish ../../bin/$d) & done; wait
+          for d in master speedups v5 v5_patch; do [ -x bin/$d ] || { echo "::error title=build of $d::$(tail -8 $d/build.log | tr '\n' ' ' | tr -d '%' | cut -c1-1500)"; exit 1; }; done
+          echo "::notice title=build::$(bin/master compiler 2>/dev/null | grep -E 'Compilation arch|Compilation settings|Compiled by' | tr -s ' ' | tr '\n' ' '), built after $SECONDS s"; diff -rq v5/src v5_patch/src | wc -l
+      - name: Race
+        if: steps.m.outputs.go == 'yes'
+        run: python3 tool/latin.py --mixed --rounds=56 --bench="16 1 13" --notice="speed" master=bin/master speedups=bin/speedups v5=bin/v5 v5_patch=bin/v5_patch

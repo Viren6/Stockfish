@@ -1,0 +1,1309 @@
+diff --git a/src/attacks.cpp b/src/attacks.cpp
+index e5042146..d475f7e2 100644
+--- a/src/attacks.cpp
++++ b/src/attacks.cpp
+@@ -73,12 +73,4 @@ alignas(64) extern constexpr SquarePairBB BetweenBB = []() {
+     return t;
+ }();
+ 
+-alignas(64) extern constexpr SquarePairBB inverse_RayPassBB = []() {
+-    SquarePairBB t{};
+-    for (Square s1 = SQ_A1; s1 <= SQ_H8; ++s1)
+-        for (Square s2 = SQ_A1; s2 <= SQ_H8; ++s2)
+-            t[s2][s1] = LineBB[s1][s2] & (s2 > s1 ? ~Bitboard(0) << (s1 + 1) : square_bb(s1) - 1);
+-    return t;
+-}();
+-
+ }  // namespace Stockfish::Attacks
+diff --git a/src/attacks.h b/src/attacks.h
+index 1b712527..7ce4087c 100644
+--- a/src/attacks.h
++++ b/src/attacks.h
+@@ -47,6 +47,17 @@ inline Bitboard byteswap_bb(Bitboard b) {
+ #endif
+ }
+ 
++// The ranks in reverse order, on ARM the files too. There Clang would compute two lines at
++// once in vector registers, but the way to these and back takes longer than all the rest.
++inline Bitboard reverse_bb(Bitboard b) {
++#if defined(__aarch64__) && defined(__GNUC__)
++    asm("rbit %0, %1" : "=r"(b) : "r"(b));
++    return b;
++#else
++    return byteswap_bb(b);
++#endif
++}
++
+ // Sliding attacks by hyperbola quintessence,
+ // see https://www.chessprogramming.org/Hyperbola_Quintessence
+ struct alignas(32) DualMagic {
+@@ -119,10 +130,10 @@ sf_always_inline std::pair<Bitboard, Bitboard> both_attacks_bb(Square s, Bitboar
+     return {Bitboard(wasm_i64x2_extract_lane(diags, 0) | wasm_i64x2_extract_lane(diags, 1)),
+             Bitboard(wasm_i64x2_extract_lane(file, 0)) | rankAttacks};
+ #else
+-    const Bitboard rr        = byteswap_bb(m.square);
++    const Bitboard rr        = reverse_bb(m.square);
+     const auto     hyperbola = [&](Bitboard mask) {
+         const Bitboard o = occupied & mask;
+-        return ((o - m.square) ^ byteswap_bb(byteswap_bb(o) - rr)) & mask;
++        return ((o - m.square) ^ reverse_bb(reverse_bb(o) - rr)) & mask;
+     };
+ 
+     return {hyperbola(m.maskDiag) | hyperbola(m.maskAntidiag), hyperbola(m.maskFile) | rankAttacks};
+@@ -134,7 +145,6 @@ using SquarePairBB = std::array<SquareBB, SQUARE_NB>;
+ 
+ extern const SquarePairBB LineBB;
+ extern const SquarePairBB BetweenBB;
+-extern const SquarePairBB inverse_RayPassBB;
+ 
+ // horizontal/vertical/diagonal line passing through s1 and s2
+ inline Bitboard line_bb(Square s1, Square s2) {
+@@ -149,12 +159,6 @@ inline Bitboard between_bb(Square s1, Square s2) {
+     return BetweenBB[s1][s2];
+ }
+ 
+-// ray going from s1 to s2 and past, excluding s1
+-inline Bitboard ray_pass_bb(Square s1, Square s2) {
+-    assert(is_ok(s1) && is_ok(s2));
+-    return inverse_RayPassBB[s2][s1];
+-}
+-
+ // diagonal / antidiagonal passing through s, excluding s
+ inline Bitboard diag_mask_bb(Square s) {
+     assert(is_ok(s));
+@@ -166,6 +170,21 @@ inline Bitboard antidiag_mask_bb(Square s) {
+     return DualMagics[s].maskAntidiag;
+ }
+ 
++// The rank, file or diagonal through s on which "to" lies, excluding s, for squares on
++// one line only. Made from what the attacks of s need too, instead of from one more table.
++inline Bitboard line_through_bb(Square s, Square to) {
++    assert(is_ok(s) && is_ok(to) && s != to);
++    const DualMagic& m    = DualMagics[s];
++    Bitboard         line = rank_bb(s) ^ s;
++    if (m.maskFile & to)
++        line = m.maskFile;
++    if (m.maskDiag & to)
++        line = m.maskDiag;
++    if (m.maskAntidiag & to)
++        line = m.maskAntidiag;
++    return line;
++}
++
+ // Returns the bitboard of target square for the given step
+ // from the given square. If the step is off the board, returns empty bitboard.
+ constexpr Bitboard safe_destination(Square s, int step) {
+diff --git a/src/history.h b/src/history.h
+index 96f6e257..9849ef15 100644
+--- a/src/history.h
++++ b/src/history.h
+@@ -219,6 +219,8 @@ struct SharedHistories {
+         return correctionHistory[pos.pawn_key() & sizeMinus1];
+     }
+ 
++    const auto& correction_entry(Key key) const { return correctionHistory[key & sizeMinus1]; }
++
+     template<Color c>
+     auto& nonpawn_correction_entry(const Position& pos) {
+         return correctionHistory[pos.non_pawn_key(c) & sizeMinus1];
+diff --git a/src/misc.h b/src/misc.h
+index 5af74f8b..811f7740 100644
+--- a/src/misc.h
++++ b/src/misc.h
+@@ -222,6 +222,12 @@ class ValueList {
+         values_[size_] = value;
+         size_ += value < max;
+     }
++    // pushes back value if asked to, without a branch
++    void push_back_if(const T& value, bool wanted) {
++        assert(size_ < MaxSize);
++        values_[size_] = value;
++        size_ += wanted;
++    }
+     const T* begin() const { return values_; }
+     const T* end() const { return values_ + size_; }
+     const T& operator[](int index) const { return values_[index]; }
+diff --git a/src/movegen.cpp b/src/movegen.cpp
+index d8b213f2..1c3f7e23 100644
+--- a/src/movegen.cpp
++++ b/src/movegen.cpp
+@@ -63,19 +63,35 @@ inline Move* splat_moves(Move* moveList, Square from, Bitboard to_bb) {
+ 
+ #else
+ 
++// Hardly ever more than one capture to a side, so there is no jump for the first one
+ template<Direction offset>
+ inline Move* splat_pawn_moves(Move* moveList, Bitboard to_bb) {
+-    while (to_bb)
++    do
+     {
+-        Square to   = pop_lsb(to_bb);
+-        *moveList++ = Move(to - offset, to);
+-    }
++        const Square to = lsb(to_bb | square_bb(SQ_H8));
++
++        *moveList = Move(to - offset, to);
++        moveList += bool(to_bb);
++        to_bb &= to_bb - 1;
++    } while (to_bb);
++
+     return moveList;
+ }
+ 
++// Two moves at a time without a jump, as most pieces have no more than two and nobody can foretell
++// how many. What is written after the last one will be written over.
+ inline Move* splat_moves(Move* moveList, Square from, Bitboard to_bb) {
+-    while (to_bb)
+-        *moveList++ = Move(from, pop_lsb(to_bb));
++    do
++    {
++        const Bitboard others = to_bb & (to_bb - 1);
++
++        moveList[0] = Move(from, lsb(to_bb | square_bb(SQ_H8)));
++        moveList[1] = Move(from, lsb(others | square_bb(SQ_H8)));
++        moveList += bool(to_bb) + bool(others);
++
++        to_bb = others & (others - 1);
++    } while (to_bb);
++
+     return moveList;
+ }
+ 
+diff --git a/src/movepick.cpp b/src/movepick.cpp
+index 9ebd824c..0120159c 100644
+--- a/src/movepick.cpp
++++ b/src/movepick.cpp
+@@ -26,6 +26,8 @@
+ 
+ #ifdef USE_AVX512ICL
+     #include <immintrin.h>
++#elif defined(USE_NEON)
++    #include <arm_neon.h>
+ #endif
+ 
+ #include "attacks.h"
+@@ -745,8 +747,27 @@ int MovePicker::largest_key_below(int key) const {
+     // Taken as unsigned numbers, the differences to smaller keys are larger than those to others
+     u32 best = 0;
+ 
++#if defined(USE_NEON) && USE_NEON >= 8
++    // Four maxima side by side: with a single one every step would have to wait for the one before,
++    // which takes two cycles on these processors
++    static_assert(KeyBlock == 16);
++    const uint32x4_t below      = vdupq_n_u32(u32(key));
++    uint32x4_t       largest[4] = {vdupq_n_u32(0), vdupq_n_u32(0), vdupq_n_u32(0), vdupq_n_u32(0)};
++
++    ROLLED_FOR (int i = 0; i < end; i += KeyBlock)
++        UNROLLED_FOR (int k = 0; k < 4; ++k)
++        {
++            const uint32x4_t next = vreinterpretq_u32_s32(vld1q_s32(&keys[i + 4 * k]));
++
++            largest[k] = vmaxq_u32(largest[k], vsubq_u32(next, below));
++        }
++
++    best =
++      vmaxvq_u32(vmaxq_u32(vmaxq_u32(largest[0], largest[1]), vmaxq_u32(largest[2], largest[3])));
++#else
+     for (int i = 0; i < end; ++i)
+         best = std::max(best, u32(keys[i]) - u32(key));
++#endif
+ 
+     return best >> 31 ? int(best + u32(key)) : NoKey;
+ }
+@@ -825,6 +846,21 @@ Move MovePicker::select(Pred filter) {
+     return Move::none();
+ }
+ 
++#if defined(USE_NEON)
++// The move that will be given out next if nothing changes, only to fetch data for it. There is no
++// list yet while the move of the transposition table is searched.
++Move MovePicker::peek() const {
++
++    if (stage == INIT_FIRST_STAGE || (skipQuiets && stage != GOOD_CAPTURE))
++        return Move::none();
++
++    const int i = stage == GOOD_REST || stage == BAD_REST ? rest
++                : nextKey == NoKey                        ? count
++                                                          : -nextKey & (KeyScale - 1);
++    return i < count ? moves[i] : Move::none();
++}
++#endif
++
+ // This is the most important method of the MovePicker class. We emit one
+ // new legal move on every call until there are no more moves left,
+ // picking the move with the highest score from a list of generated moves.
+diff --git a/src/movepick.h b/src/movepick.h
+index debb9721..642370e1 100644
+--- a/src/movepick.h
++++ b/src/movepick.h
+@@ -59,20 +59,23 @@ class MovePicker {
+     MovePicker(const Position&, Move, int, const CapturePieceToHistory*);
+     Move next_move();
+     void skip_quiet_moves(bool skip);
++#if defined(USE_NEON)
++    Move peek() const;
++#endif
+ 
+    private:
+     // Whatever works with vectors is not inlined: next_move() would have to align its stack at
+     // every call, and lose a register for that
+     template<GenType T>
+-    void generate_and_score();
+-    void generate_quiets();
+-    void finish_quiets(int best);
++    void                       generate_and_score();
++    void                       generate_quiets();
++    void                       finish_quiets(int best);
+     const PieceToHistory&      continuation_history(int i) const;
+     std::array<const char*, 6> history_rows(Piece pc) const;
+     void                       prefetch_history_rows() const;
+-    int  largest_key_below(int key) const;
+-    Move next_in_order();
+-    Move next_capture();
++    int                        largest_key_below(int key) const;
++    Move                       next_in_order();
++    Move                       next_capture();
+     template<typename Pred>
+     Move select(Pred);
+     Move best_quiet(int score);
+@@ -90,7 +93,7 @@ class MovePicker {
+     Stages                       stage;
+     Stages                       first_stage;
+     int                          threshold;
+-    Depth                        depth = 0;
++    Depth                        depth      = 0;
+     Square                       prevSq     = SQ_NONE;
+     bool                         skipQuiets = false;
+ 
+diff --git a/src/nnue/features/full_threats.cpp b/src/nnue/features/full_threats.cpp
+index 2cb7b85e..9eb77c9d 100644
+--- a/src/nnue/features/full_threats.cpp
++++ b/src/nnue/features/full_threats.cpp
+@@ -237,7 +237,7 @@ void FullThreats::list_active_rows(Color                   perspective,
+           u32(pos.piece_on(to)) << 16 | u32(pos.piece_on(from)) << 12 | u32(from) << 6 | u32(to);
+         const u32 number = row_number(threat ^ mirror);
+ 
+-        *added = RowLists::row(weights, number / 4 ^ perspective);
++        *added = RowLists::fetched_row(weights, number / 4 ^ perspective);
+         added += ~number >> 1 & 1;
+     };
+ 
+@@ -522,9 +522,7 @@ void FullThreats::list_changed_rows(Color                   perspective,
+         const u32   raw    = dirty.raw();
+         const usize add    = (raw >> 31) ^ u32(takeBack);
+         const u32   number = row_number(raw ^ mirror);
+-        const i8*   row    = RowLists::row(weights, number / 4 ^ perspective);
+-
+-        prefetch<PrefetchRw::READ, PrefetchLoc::LOW>(row);
++        const i8*   row    = RowLists::fetched_row<true>(weights, number / 4 ^ perspective);
+ 
+         const usize valid = ~number >> 1 & 1;
+         removed[-1]       = row;
+diff --git a/src/nnue/features/k32h3.cpp b/src/nnue/features/k32h3.cpp
+index 0fdffe5b..bd4f48f5 100644
+--- a/src/nnue/features/k32h3.cpp
++++ b/src/nnue/features/k32h3.cpp
+@@ -145,7 +145,7 @@ void K32H3::list_changed_rows(Color             perspective,
+                               RowLists&         lists,
+                               bool              takeBack) {
+     const auto row = [&](Square s, Piece pc) {
+-        return RowLists::row(weights, make_index(perspective, s, pc, ksq));
++        return RowLists::fetched_row(weights, make_index(perspective, s, pc, ksq));
+     };
+ 
+     if (takeBack)
+diff --git a/src/nnue/features/pp_3wide.cpp b/src/nnue/features/pp_3wide.cpp
+index 300bf8a5..5bc8728d 100644
+--- a/src/nnue/features/pp_3wide.cpp
++++ b/src/nnue/features/pp_3wide.cpp
+@@ -136,7 +136,7 @@ void PP_3Wide::list_active_rows(Color                   perspective,
+     const Bitboard black = pos.pieces(BLACK, PAWN);
+ 
+     for_each_pair(perspective, pos.square<KING>(perspective), white | black, white, black,
+-                  [&](IndexType index) { *lists.added++ = RowLists::row(weights, index); });
++                  [&](IndexType index) { *lists.added++ = RowLists::fetched_row(weights, index); });
+ }
+ 
+ void PP_3Wide::list_changed_rows(Color                   perspective,
+@@ -152,9 +152,7 @@ void PP_3Wide::list_changed_rows(Color                   perspective,
+         return;
+ 
+     const auto row = [&](IndexType index) {
+-        const i8* r = RowLists::row(weights, index);
+-        prefetch<PrefetchRw::READ, PrefetchLoc::LOW>(r);
+-        return r;
++        return RowLists::fetched_row<true>(weights, index);
+     };
+ 
+     for_each_pair(perspective, ksq,
+diff --git a/src/nnue/layers/affine_transform.h b/src/nnue/layers/affine_transform.h
+index 9fee8dd9..8895f283 100644
+--- a/src/nnue/layers/affine_transform.h
++++ b/src/nnue/layers/affine_transform.h
+@@ -381,11 +381,23 @@ class AffineTransform {
+             vec_t               sum0      = vec_setzero();
+             const auto          row0      = reinterpret_cast<const vec_t*>(&weights[0]);
+ 
++    #if defined(USE_NEON_DOTPROD)
++            // Two sums, as Apple silicon has to wait for one before it can add to it
++            vec_t sum1 = vec_setzero();
++            static_assert(NumChunks % 2 == 0);
++            for (int j = 0; j < int(NumChunks); j += 2)
++            {
++                vec_add_dpbusd_32(sum0, inputVector[j], row0[j]);
++                vec_add_dpbusd_32(sum1, inputVector[j + 1], row0[j + 1]);
++            }
++            sum0 = vaddq_s32(sum0, sum1);
++    #else
+             for (int j = 0; j < int(NumChunks); ++j)
+             {
+                 const vec_t in = inputVector[j];
+                 vec_add_dpbusd_32(sum0, in, row0[j]);
+             }
++    #endif
+             output[0] = vec_hadd(sum0, biases[0]);
+ 
+     #undef vec_setzero
+diff --git a/src/nnue/layers/affine_transform_sparse_input.h b/src/nnue/layers/affine_transform_sparse_input.h
+index 4551d85e..ea945da7 100644
+--- a/src/nnue/layers/affine_transform_sparse_input.h
++++ b/src/nnue/layers/affine_transform_sparse_input.h
+@@ -215,8 +215,9 @@ class AffineTransformSparseInput {
+     #elif defined(USE_NEON_DOTPROD)
+         using invec_t  = int8x16_t;
+         using outvec_t = int32x4_t;
+-        #define vec_set_32(a) vreinterpretq_s8_u32(vdupq_n_u32(a))
+-        #define vec_add_dpbusd_32 SIMD::dotprod_m128_add_dpbusd_epi32
++        #define vec_add_32 vaddq_s32
++        #define vec_set_32 vdupq_n_s32
++        #define vec_add_dpbusd_32 SIMD::dotprod_m128_add_element_epi32
+     #elif defined(USE_NEON)
+         using invec_t  = int8x16_t;
+         using outvec_t = int32x4_t;
+@@ -239,6 +240,8 @@ class AffineTransformSparseInput {
+         #define vec_load_32(a) __lasx_xvldrepl_w(reinterpret_cast<const void*>(a), 0)
+     #elif defined(USE_LSX)
+         #define vec_load_32(a) __lsx_vldrepl_w(reinterpret_cast<const void*>(a), 0)
++    #elif defined(USE_NEON_DOTPROD)
++        #define vec_load_32(a) SIMD::dotprod_m128_load_32(a)
+     #else
+         #define vec_load_32(a) vec_set_32(load_as<i32>(a))
+     #endif
+@@ -247,11 +250,12 @@ class AffineTransformSparseInput {
+         // If we're using high-latency dot product instructions, split the accumulators
+         // into separate dependency chains and merge at the end
+         constexpr IndexType NumRegs =
+-    #if (defined(USE_VNNI) && defined(USE_AVX512)) || defined(USE_NEON_DOTPROD)
+-          // Most NEON impls have late forwarding of the vdotq accumulation,
+-          // making the split unnecessary, but Apple silicon does not.
++    #if defined(USE_VNNI) && defined(USE_AVX512)
+           3 * NumAccums;
+-    #elif defined(USE_AVXVNNI)
++    #elif defined(USE_AVXVNNI) || defined(USE_NEON_DOTPROD)
++          // Most NEON impls have late forwarding of the vdotq accumulation, making the split
++          // unnecessary, but Apple silicon does not. For three sets of accumulators there are
++          // not enough registers.
+           2 * NumAccums;
+     #else
+           // We don't split on AVX2/SSSE3 because the dependency chain is the
+@@ -264,12 +268,9 @@ class AffineTransformSparseInput {
+         UNROLLED_FOR (IndexType k = 0; k < NumAccums; ++k)
+             acc[k] = biasvec[k];
+ 
+-    #if defined(USE_AVXVNNI)
++    #if defined(USE_AVXVNNI) || defined(USE_NEON_DOTPROD)
+         UNROLLED_FOR (IndexType k = NumAccums; k < NumRegs; ++k)
+             acc[k] = vec_set_32(0);
+-    #elif defined(USE_NEON_DOTPROD)
+-        UNROLLED_FOR (IndexType k = NumAccums; k < NumRegs; ++k)
+-            acc[k] = vdupq_n_s32(0);
+     #endif
+ 
+         // convince GCC to not do weird pointer arithmetic in the following loops
+@@ -347,83 +348,34 @@ class AffineTransformSparseInput {
+             asm("" : "+r"(base_addr), "+r"(weights_base));  // opt barrier
+         #endif
+ 
+-        #if defined(USE_AVXVNNI)
++        #if defined(USE_AVXVNNI) || defined(USE_NEON_DOTPROD)
++            // The first column is added before the question whether there is a second one. GCC 13
++            // keeps two copies of the sums otherwise and moves them in every round.
+             while (bits)
+             {
+                 const isize   i0   = pop_lsb(bits);
+                 const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
+-                const auto    col0 = reinterpret_cast<const invec_t*>(
++                auto          col0 = reinterpret_cast<const invec_t*>(
+                   &weights_base[i0 * OutputDimensions * ChunkSize]);
+-
+-                if (!bits)
+-                {
+-                    for (IndexType l = 0; l < NumAccums; ++l)
+-                        vec_add_dpbusd_32(acc[l], in0, col0[l]);
+-                    break;
+-                }
+-
+-                const isize   i1   = pop_lsb(bits);
+-                const invec_t in1  = vec_load_32(base_addr + i1 * sizeof(i32));
+-                const auto    col1 = reinterpret_cast<const invec_t*>(
+-                  &weights_base[i1 * OutputDimensions * ChunkSize]);
+-
++            #if defined(USE_NEON_DOTPROD) && defined(__GNUC__)
++                // One address for each column, not one for each of its vectors
++                asm("" : "+r"(col0));
++            #endif
+                 UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
+-                {
+                     vec_add_dpbusd_32(acc[l], in0, col0[l]);
+-                    vec_add_dpbusd_32(acc[l + NumAccums], in1, col1[l]);
+-                }
+-            }
+-        #elif defined(USE_NEON_DOTPROD)
+-            while (bits)
+-            {
+-                const isize i0 = pop_lsb(bits);
+-                if (!bits)
+-                {
+-                    const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
+-                    const auto    col0 = reinterpret_cast<const invec_t*>(
+-                      &weights_base[i0 * OutputDimensions * ChunkSize]);
+-                    UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
+-                        vec_add_dpbusd_32(acc[l], in0, col0[l]);
+-                    break;
+-                }
+ 
+-                const isize i1 = pop_lsb(bits);
+                 if (!bits)
+-                {
+-                    const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
+-                    const invec_t in1  = vec_load_32(base_addr + i1 * sizeof(i32));
+-                    const auto    col0 = reinterpret_cast<const invec_t*>(
+-                      &weights_base[i0 * OutputDimensions * ChunkSize]);
+-                    const auto col1 = reinterpret_cast<const invec_t*>(
+-                      &weights_base[i1 * OutputDimensions * ChunkSize]);
+-                    UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
+-                    {
+-                        vec_add_dpbusd_32(acc[l], in0, col0[l]);
+-                        vec_add_dpbusd_32(acc[l + NumAccums], in1, col1[l]);
+-                    }
+                     break;
+-                }
+ 
+-                const isize   i2   = pop_lsb(bits);
+-                const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
++                const isize   i1   = pop_lsb(bits);
+                 const invec_t in1  = vec_load_32(base_addr + i1 * sizeof(i32));
+-                const invec_t in2  = vec_load_32(base_addr + i2 * sizeof(i32));
+-                auto          col0 = reinterpret_cast<const invec_t*>(
+-                  &weights_base[i0 * OutputDimensions * ChunkSize]);
+-                auto col1 = reinterpret_cast<const invec_t*>(
++                auto          col1 = reinterpret_cast<const invec_t*>(
+                   &weights_base[i1 * OutputDimensions * ChunkSize]);
+-                auto col2 = reinterpret_cast<const invec_t*>(
+-                  &weights_base[i2 * OutputDimensions * ChunkSize]);
+-            #if defined(__GNUC__)
+-                // One address for each column, not one for each of its vectors
+-                asm("" : "+r"(col0), "+r"(col1), "+r"(col2));
++            #if defined(USE_NEON_DOTPROD) && defined(__GNUC__)
++                asm("" : "+r"(col1));
+             #endif
+                 UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
+-                {
+-                    vec_add_dpbusd_32(acc[l], in0, col0[l]);
+                     vec_add_dpbusd_32(acc[l + NumAccums], in1, col1[l]);
+-                    vec_add_dpbusd_32(acc[l + 2 * NumAccums], in2, col2[l]);
+-                }
+             }
+         #else
+             while (bits)
+@@ -445,12 +397,9 @@ class AffineTransformSparseInput {
+         #endif
+         }
+ 
+-        #if defined(USE_AVXVNNI)
++        #if defined(USE_AVXVNNI) || defined(USE_NEON_DOTPROD)
+         UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
+             acc[l] = vec_add_32(acc[l], acc[l + NumAccums]);
+-        #elif defined(USE_NEON_DOTPROD)
+-        UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
+-            acc[l] = vaddq_s32(vaddq_s32(acc[l], acc[l + NumAccums]), acc[l + 2 * NumAccums]);
+         #endif
+     #endif
+         outvec_t* outptr = reinterpret_cast<outvec_t*>(output);
+diff --git a/src/nnue/layers/sqr_clipped_relu.h b/src/nnue/layers/sqr_clipped_relu.h
+index d7a0482a..4724bff0 100644
+--- a/src/nnue/layers/sqr_clipped_relu.h
++++ b/src/nnue/layers/sqr_clipped_relu.h
+@@ -199,10 +199,11 @@ class SqrClippedReLU {
+               vcombine_s16(vqmovn_s32(in[i * 4 + 2]), vqmovn_s32(in[i * 4 + 3]));
+             // Neon needs to shift by one more since the used simd instruction does
+             // `Saturating Doubling Multiply High` (doubling before shift by 16).
+-            const int16x8_t r0 = vshrq_n_s16(vqdmulhq_s16(words0, words0), SimdShiftAmount + 1);
+-            const int16x8_t r1 = vshrq_n_s16(vqdmulhq_s16(words1, words1), SimdShiftAmount + 1);
++            const int16x8_t sqr0 = vqdmulhq_s16(words0, words0);
++            const int16x8_t sqr1 = vqdmulhq_s16(words1, words1);
+ 
+-            out[i] = vcombine_s8(vqmovn_s16(r0), vqmovn_s16(r1));
++            out[i] = vcombine_s8(vqshrn_n_s16(sqr0, SimdShiftAmount + 1),
++                                 vqshrn_n_s16(sqr1, SimdShiftAmount + 1));
+         }
+         constexpr IndexType Start = NumChunks * 16;
+ 
+diff --git a/src/nnue/nnue_accumulator.cpp b/src/nnue/nnue_accumulator.cpp
+index cf472195..6747d78d 100644
+--- a/src/nnue/nnue_accumulator.cpp
++++ b/src/nnue/nnue_accumulator.cpp
+@@ -53,6 +53,23 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
+                                          AccumulatorState&       target_state,
+                                          const AccumulatorState& computed);
+ 
++bool taken_at_once(const Dirties& first, Dirties& second);
++
++void update_accumulator_by_two(Color                     perspective,
++                               const FeatureTransformer& featureTransformer,
++                               const Square              ksq,
++                               int                       psqBlock,
++                               AccumulatorState&         target_state,
++                               const AccumulatorState&   between,
++                               const AccumulatorState&   computed);
++
++void update_accumulator_by_two_both(const FeatureTransformer& featureTransformer,
++                                    const Square (&ksq)[COLOR_NB],
++                                    const int (&psqBlock)[COLOR_NB],
++                                    AccumulatorState&       target_state,
++                                    const AccumulatorState& between,
++                                    const AccumulatorState& computed);
++
+ void update_accumulator_refresh_cache(Color                     perspective,
+                                       const FeatureTransformer& featureTransformer,
+                                       const Position&           pos,
+@@ -190,8 +207,17 @@ void AccumulatorStack::forward_update_incremental(Color                     pers
+     for (usize next = begin + 1; next < end; next++)
+     {
+         ensure_dirty_threats(accumulators[next]);
+-        update_accumulator_incremental(perspective, featureTransformer, ksq, psqBlock,
+-                                             accumulators[next], accumulators[next - 1]);
++
++        if (next + 1 < end && taken_at_once(accumulators[next], accumulators[next + 1]))
++        {
++            update_accumulator_by_two(perspective, featureTransformer, ksq, psqBlock,
++                                      accumulators[next + 1], accumulators[next],
++                                      accumulators[next - 1]);
++            ++next;
++        }
++        else
++            update_accumulator_incremental(perspective, featureTransformer, ksq, psqBlock,
++                                           accumulators[next], accumulators[next - 1]);
+     }
+ }
+ 
+@@ -244,8 +270,16 @@ void AccumulatorStack::forward_update_incremental_both(const Position&
+                                        accumulators[next], accumulators[next - 1]);
+ 
+     for (usize next = shared_begin + 1; next < size; ++next)
+-        update_accumulator_incremental_both(featureTransformer, ksq, psqBlock, accumulators[next],
+-                                            accumulators[next - 1]);
++        if (next + 1 < size && taken_at_once(accumulators[next], accumulators[next + 1]))
++        {
++            update_accumulator_by_two_both(featureTransformer, ksq, psqBlock,
++                                           accumulators[next + 1], accumulators[next],
++                                           accumulators[next - 1]);
++            ++next;
++        }
++        else
++            update_accumulator_incremental_both(featureTransformer, ksq, psqBlock,
++                                                accumulators[next], accumulators[next - 1]);
+ 
+     assert(latest().computed(WHITE));
+     assert(latest().computed(BLACK));
+@@ -350,24 +384,25 @@ sf_always_inline void increment_index(IndexType& j) { j += Tiling::TileHeight; }
+ // The tile loops below walk all changed weight rows together, one tile at a time,
+ // and the hardware prefetcher doesn't keep up with that many rows. Prefetch the
+ // next tile of a row while its current tile is being added. Behind the last tile of
+-// a row lies another row, and lines of it in the cache would only be in the way: the
+-// last tile is followed by itself. Rows of only two tiles (AVX-512) get no lead time
+-// from this and are faster without it, and so are AMD Zen 1/2, which only get builds
+-// without pext.
++// a row lies another row, and lines of it in the cache would only be in the way.
++// Rows of only two tiles (AVX-512) get no lead time from this and are faster without
++// it, and so are AMD Zen 1/2, which only get builds without pext.
+ [[maybe_unused]] sf_always_inline IndexType next_tile(IndexType j) {
+     return std::min(j + Tiling::TileHeight, Dimensions - Tiling::TileHeight);
+ }
+ 
+     #if defined(USE_PEXT)
+-sf_always_inline void prefetch_tile(const i8* row, usize j) {
+-    if constexpr (Dimensions / Tiling::TileHeight > 2)
+-        for (IndexType k = 0; k < Tiling::TileHeight; k += CacheLineSize)
+-            prefetch(row + j + k);
+-}
++constexpr bool PrefetchTiles = Dimensions / Tiling::TileHeight > 2;
+     #else
+-[[maybe_unused]] void prefetch_tile(const i8*, usize) {}
++constexpr bool PrefetchTiles = false;
+     #endif
+ 
++[[maybe_unused]] sf_always_inline void prefetch_tile([[maybe_unused]] const i8* tile) {
++    if constexpr (PrefetchTiles)
++        for (IndexType k = 0; k < Tiling::TileHeight; k += CacheLineSize)
++            prefetch(tile + k);
++}
++
+     #if !defined(USE_PAIRED_WIDENING_ADD) && !defined(USE_EVEN_ODD_WIDENING)
+ template<int sign>
+ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile acc, const i8* data) {
+@@ -415,7 +450,7 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
+     }
+     #elif defined(USE_SSE2) && !defined(__wasm__) && !defined(__VSX__)
+     static_assert(Tiling::NumRegs % 2 == 0);
+-    prefetch_tile(data - j, next_tile(j));
++    prefetch_tile(data - j + next_tile(j));
+     const vec_t zero = vec_zero();
+     UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
+     {
+@@ -536,12 +571,42 @@ sf_always_inline Tile apply_row_pair(Tile      acc,
+     return acc;
+ }
+ 
++// One tile of an update. While row i is added, prefetch_ahead(i) fetches what is needed later.
++template<typename Fetch>
++sf_always_inline void add_rows(IndexType        j,
++                               const i16*       from,
++                               i16*             to,
++                               const i8* const* rows,
++                               const i32*       signs,
++                               int              count,
++                               vec_t            offset,
++                               const Fetch&     prefetch_ahead) {
++    Tile acc = load_tile(j, from);
++    UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; ++k)
++        acc[k] = vec_add_16(acc[k], offset);
++
++    const usize tile = j;
++
++    ROLLED_FOR (int i = 0; i < count; i += 2)
++    {
++        prefetch_ahead(i);
++        prefetch_ahead(i + 1);
++        acc = apply_row_pair(acc, rows[i], rows[i + 1], tile, vec_broadcast_32(signs[i]),
++                             std::make_integer_sequence<int, Tiling::NumRegs / 2>{});
++    }
++
++    store_tile(j, to, acc);
++}
++
+ #endif
+ 
+ // All changes of accumulators go through this one function: its code is large, and there is
+ // nothing to gain from copies for the different kinds of updates that push each other and the
+ // rest of the search out of the instruction cache.
+-sf_never_inline void update_accumulator(const i16* from, i16* to, RowLists& lists) {
++sf_never_inline void update_accumulator(const i16*                       from,
++                                        i16*                             to,
++                                        RowLists&                        lists,
++                                        [[maybe_unused]] const RowLists* next = nullptr) {
+     // First the rows to subtract, then those to add
+     const i8** rows    = lists.removed;
+     const int  removed = int(&lists.rows[MaxRows] - rows);
+@@ -554,24 +619,27 @@ sf_never_inline void update_accumulator(const i16* from, i16* to, RowLists& list
+     const i32*  signs  = &RowSigns[MaxRows - removed];
+     const vec_t offset = vec_set_16(i16(128 * (2 * removed - count)));
+ 
+-    ROLLED_FOR (IndexType j = 0; j < Dimensions; increment_index(j))
+-    {
+-        Tile acc = load_tile(j, from);
+-        UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; ++k)
+-            acc[k] = vec_add_16(acc[k], offset);
+-
+-        const usize tile = j, next = next_tile(j);
++    #if defined(USE_AVX512)
++    // Two large tiles: there is nothing to fetch on the way, and a second copy of the loop costs
++    // more than the last tile could bring for the next update
++    ROLLED_FOR (int i = 0; i < count; ++i)
++        RowLists::fetch(rows[i]);
+ 
+-        ROLLED_FOR (int i = 0; i < count; i += 2)
+-        {
+-            prefetch_tile(rows[i], next);
+-            prefetch_tile(rows[i + 1], next);
+-            acc = apply_row_pair(acc, rows[i], rows[i + 1], tile, vec_broadcast_32(signs[i]),
+-                                 std::make_integer_sequence<int, Tiling::NumRegs / 2>{});
+-        }
+-
+-        store_tile(j, to, acc);
+-    }
++    ROLLED_FOR (IndexType j = 0; j < Dimensions; increment_index(j))
++        add_rows(j, from, to, rows, signs, count, offset, [](int) {});
++    #else
++    constexpr IndexType LastTile = Dimensions - Tiling::TileHeight;
++    ROLLED_FOR (IndexType j = 0; j < LastTile; increment_index(j))
++        add_rows(j, from, to, rows, signs, count, offset,
++                 [&](int i) { prefetch_tile(rows[i] + next_tile(j)); });
++
++    // The last tile fetches the first lines of the rows of the next update
++    if (next)
++        add_rows(LastTile, from, to, rows, signs, count, offset,
++                 [&](int i) { RowLists::fetch(next->removed[i]); });
++    else
++        add_rows(LastTile, from, to, rows, signs, count, offset, [](int) {});
++    #endif
+ #elif defined(USE_EVEN_ODD_WIDENING)
+     // Every row to subtract goes with one to add, what is left over is multiplied by its sign
+     const int   pairs    = std::min(removed, count - removed);
+@@ -692,29 +760,182 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
+     const Color second = ~first;
+ 
+     const auto* threatPpWeights = &featureTransformer.threatAndPpWeights[0];
+-    RowLists    lists;
++    RowLists    lists[2];
+ 
++    // The rows of the pieces of both sides first: they are the ones that are seldom in the caches,
++    // and have the longest way
++    for (const Color c : {first, second})
++        PSQFeatureSet::list_changed_rows(c, ksq[c], target_state.dirtyPiece,
++                                         featureTransformer.psq_weights(psqBlock[c]),
++                                         lists[c == second], false);
++
++    const auto removed = lists[0].removed, added = lists[0].added;
+     ThreatFeatureSet::list_changed_rows(first, ksq[first], target_state.dirtyThreats,
+-                                        threatPpWeights, lists, false);
++                                        threatPpWeights, lists[0], false);
+     PairFeatureSet::list_changed_rows(first, ksq[first], target_state.dirtyPawnPairs,
+-                                      threatPpWeights, lists, false);
++                                      threatPpWeights, lists[0], false);
++
++    // The same threats and pawn pairs as the other side sees them
++    lists[1].list_turned(lists[0], removed, added, OrientTBL[ksq[WHITE]] == OrientTBL[ksq[BLACK]]);
++    *lists[1].added = *lists[1].removed;  // one more is fetched if their number is odd
++
++    update_accumulator(computed.accumulation[first].data(),
++                       target_state.accumulation[first].data(), lists[0], &lists[1]);
++    update_accumulator(computed.accumulation[second].data(),
++                       target_state.accumulation[second].data(), lists[1]);
++    target_state.set_computed(first);
++    target_state.set_computed(second);
++}
+ 
+-    const auto removed = lists.removed, added = lists.added;
+-    const auto update = [&](Color c) {
+-        PSQFeatureSet::list_changed_rows(c, ksq[c], target_state.dirtyPiece,
+-                                         featureTransformer.psq_weights(psqBlock[c]), lists, false);
+-        update_accumulator(computed.accumulation[c].data(), target_state.accumulation[c].data(),
+-                           lists);
+-        target_state.set_computed(c);
+-    };
++// Whether the second move takes the piece that was moved by the first. All that came with this piece
++// on its new square goes with it again, and the accumulation in between is seldom asked for later
++// on (it is made then), so both moves are one update.
++bool taken_at_once(const Dirties& first, Dirties& second) {
++    if (first.dirtyPiece.to == SQ_NONE || first.dirtyPiece.to != second.dirtyPiece.remove_sq)
++        return false;
++
++    ensure_dirty_threats(second);
++
++    // Room for both lists and for the whole vectors that are stored
++#ifdef USE_AVX512ICL
++    return first.dirtyThreats.count + second.dirtyThreats.count <= 64;
++#else
++    return first.dirtyThreats.list.size() + second.dirtyThreats.list.size() <= 80;
++#endif
++}
++
++// All that two such moves change
++struct TwoMoves {
++    DirtyPiece     first, second;
++    DirtyPawnPairs pawnPairs;
++    DirtyThreats   threats;
++
++    TwoMoves(const Dirties& one, const Dirties& two) :
++        first(one.dirtyPiece),
++        second(two.dirtyPiece) {
++        const Piece  pc = first.pc;
++        const Square to = first.to;
++
++        first.to         = SQ_NONE;
++        second.remove_sq = SQ_NONE;
+ 
+-    update(first);
++        for (Color c : {WHITE, BLACK})
++        {
++            pawnPairs.before[c] = one.dirtyPawnPairs.before[c];
++            pawnPairs.after[c]  = two.dirtyPawnPairs.after[c];
++        }
++
++        // Neither the threats of the piece on its new square nor those against it
++#ifdef USE_AVX512ICL
++        int        n      = 0;
++        const auto append = [&](const DirtyThreats& list, int begin, int end) {
++            const __m512i from   = _mm512_loadu_si512(list.from.data() + begin);
++            const __m512i dest   = _mm512_loadu_si512(list.to.data() + begin);
++            const __m512i pieces = _mm512_loadu_si512(list.pieces.data() + begin);
++
++            // The bits in which square or piece are others
++            const auto other = [&](__m512i squares, int shift) {
++                return _mm512_ternarylogic_epi32(
++                  _mm512_xor_si512(squares, _mm512_set1_epi8(char(to))),
++                  _mm512_xor_si512(pieces, _mm512_set1_epi8(char(pc << shift))),
++                  _mm512_set1_epi8(char(0xF << shift)), 0xF8);  // a | (b & c)
++            };
++            const __mmask64 all = _bzhi_u64(~u64(0), end - begin);
++            const __mmask64 left =
++              _mm512_mask_test_epi8_mask(all, other(from, 4), other(from, 4))
++              & _mm512_mask_test_epi8_mask(all, other(dest, 0), other(dest, 0));
++
++            _mm512_storeu_si512(threats.from.data() + n, _mm512_maskz_compress_epi8(left, from));
++            _mm512_storeu_si512(threats.to.data() + n, _mm512_maskz_compress_epi8(left, dest));
++            _mm512_storeu_si512(threats.pieces.data() + n,
++                                _mm512_maskz_compress_epi8(left, pieces));
++            n += popcount(left);
++        };
++        append(one.dirtyThreats, 0, one.dirtyThreats.removed);
++        append(two.dirtyThreats, 0, two.dirtyThreats.removed);
++        threats.removed = n;
++        append(one.dirtyThreats, one.dirtyThreats.removed, one.dirtyThreats.count);
++        append(two.dirtyThreats, two.dirtyThreats.removed, two.dirtyThreats.count);
++        threats.count = n;
++        assert(n <= 64);
++#else
++        const auto raw = [](Piece attacker, Piece victim, Square from, Square dest) {
++            return DirtyThreat(attacker, victim, from, dest, false).raw();
++        };
++        const u32 attacks     = raw(pc, NO_PIECE, to, SQ_A1);
++        const u32 attacked    = raw(NO_PIECE, pc, SQ_A1, to);
++        const u32 anyAttacks  = raw(Piece(15), NO_PIECE, SQ_H8, SQ_A1);
++        const u32 anyAttacked = raw(NO_PIECE, Piece(15), SQ_A1, SQ_H8);
++
++        for (const auto* list : {&one.dirtyThreats.list, &two.dirtyThreats.list})
++            for (const auto& threat : *list)
++                threats.list.push_back_if(threat, (threat.raw() & anyAttacks) != attacks
++                                                    && (threat.raw() & anyAttacked) != attacked);
++#endif
++    }
++
++    void list_rows_of_pieces(Color        perspective,
++                             const Square ksq,
++                             const i8*    weights,
++                             RowLists&    lists) const {
++        PSQFeatureSet::list_changed_rows(perspective, ksq, first, weights, lists, false);
++        PSQFeatureSet::list_changed_rows(perspective, ksq, second, weights, lists, false);
++    }
++
++    void list_other_rows(Color        perspective,
++                         const Square ksq,
++                         const i8*    weights,
++                         RowLists&    lists) const {
++        ThreatFeatureSet::list_changed_rows(perspective, ksq, threats, weights, lists, false);
++        PairFeatureSet::list_changed_rows(perspective, ksq, pawnPairs, weights, lists, false);
++    }
++};
++
++// Functions of their own, so that the many updates of a single move pay nothing for these
++sf_never_inline void update_accumulator_by_two(Color                     perspective,
++                                               const FeatureTransformer& featureTransformer,
++                                               const Square              ksq,
++                                               int                       psqBlock,
++                                               AccumulatorState&         target_state,
++                                               const AccumulatorState&   between,
++                                               const AccumulatorState&   computed) {
++    const TwoMoves moves(between, target_state);
++    RowLists       lists;
++
++    moves.list_rows_of_pieces(perspective, ksq, featureTransformer.psq_weights(psqBlock), lists);
++    moves.list_other_rows(perspective, ksq, &featureTransformer.threatAndPpWeights[0], lists);
++    update_accumulator(computed.accumulation[perspective].data(),
++                       target_state.accumulation[perspective].data(), lists);
++    target_state.set_computed(perspective);
++}
+ 
+-    // The same threats and pawn pairs as the other side sees them, and its own rows of the pieces
+-    lists.removed = removed;
+-    lists.added   = added;
+-    lists.turn(OrientTBL[ksq[WHITE]] == OrientTBL[ksq[BLACK]]);
+-    update(second);
++sf_never_inline void update_accumulator_by_two_both(const FeatureTransformer& featureTransformer,
++                                                    const Square (&ksq)[COLOR_NB],
++                                                    const int (&psqBlock)[COLOR_NB],
++                                                    AccumulatorState&       target_state,
++                                                    const AccumulatorState& between,
++                                                    const AccumulatorState& computed) {
++    const TwoMoves moves(between, target_state);
++    const Color    first  = color_of(target_state.dirtyPiece.pc);
++    const Color    second = ~first;
++    RowLists       lists[2];
++
++    // In the same order as for a single move
++    for (const Color c : {first, second})
++        moves.list_rows_of_pieces(c, ksq[c], featureTransformer.psq_weights(psqBlock[c]),
++                                  lists[c == second]);
++
++    const auto removed = lists[0].removed, added = lists[0].added;
++    moves.list_other_rows(first, ksq[first], &featureTransformer.threatAndPpWeights[0], lists[0]);
++    lists[1].list_turned(lists[0], removed, added, OrientTBL[ksq[WHITE]] == OrientTBL[ksq[BLACK]]);
++    *lists[1].added = *lists[1].removed;
++
++    update_accumulator(computed.accumulation[first].data(),
++                       target_state.accumulation[first].data(), lists[0], &lists[1]);
++    update_accumulator(computed.accumulation[second].data(),
++                       target_state.accumulation[second].data(), lists[1]);
++    target_state.set_computed(first);
++    target_state.set_computed(second);
+ }
+ 
+ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
+@@ -848,7 +1069,8 @@ void update_cache_entry(AccumulatorCaches::Entry&           entry,
+     lists.added = append_rows(lists.added, added.begin(), added.ssize(), weights);
+ #else
+     const auto row = [&](Square sq, Piece pc) {
+-        return RowLists::row(weights, PSQFeatureSet::make_index(perspective, sq, pc, ksq));
++        return RowLists::fetched_row(weights,
++                                     PSQFeatureSet::make_index(perspective, sq, pc, ksq));
+     };
+ 
+     for (Bitboard r = removedBB; r;)
+diff --git a/src/nnue/nnue_common.h b/src/nnue/nnue_common.h
+index f661d922..04b343fe 100644
+--- a/src/nnue/nnue_common.h
++++ b/src/nnue/nnue_common.h
+@@ -171,14 +171,47 @@ struct RowLists {
+     }
+ #endif
+ 
+-    // Changes the rows of threats and pawn pairs over to those of the other perspective: another
+-    // one of the same block of four. Four at a time, what is done behind the end does no harm.
+-    void turn(bool sameHalf) {
+-        const std::uintptr_t change = (sameHalf ? 1 : 3) * RowSize;
++    // An update walks all of its rows side by side, and what it waits for are their first lines
++    static void fetch([[maybe_unused]] const i8* row) {
++#if defined(USE_SSE2)
++        prefetch(row);
++        prefetch(row + CacheLineSize);
++#endif
++    }
++
++    // So these are fetched as soon as a row is known. With AVX-512 this is done right before the
++    // update. ARM is faster with less: the changed threats and pawn pairs, into the second level.
++    template<bool Changed = false>
++    static const i8* fetched_row(const i8* weights, usize index) {
++        const i8* r = row(weights, index);
++#if defined(USE_SSE2) && !defined(USE_AVX512)
++        fetch(r);
++#else
++        if constexpr (Changed)
++            prefetch<PrefetchRw::READ, PrefetchLoc::LOW>(r);
++#endif
++        return r;
++    }
+ 
+-        for (const i8** r = removed; r < added; r += 4)
++    // Lists the rows of threats and pawn pairs that the other side has listed outside of [begin, end),
++    // as this one sees them: each is another one of the same block of four. Four at a time, from the
++    // inside outwards, where what is written beyond the ends does no harm.
++    void list_turned(const RowLists& other, const i8* const* begin, const i8* const* end, bool sameHalf) {
++        const std::uintptr_t change = (sameHalf ? 1 : 3) * RowSize;
++        const auto           turn   = [&](const i8** to, const i8* const* from) {
+             UNROLLED_FOR (int i = 0; i < 4; ++i)
+-                r[i] = reinterpret_cast<const i8*>(reinterpret_cast<std::uintptr_t>(r[i]) ^ change);
++                to[i] = reinterpret_cast<const i8*>(reinterpret_cast<std::uintptr_t>(from[i]) ^ change);
++        };
++
++        const i8** const first = removed;
++        const i8** const last  = added;
++        removed -= begin - other.removed;
++        added += other.added - end;
++
++        for (int k = 0; first - k > removed; k += 4)
++            turn(first - k - 4, begin - k - 4);
++        for (int k = 0; last + k < added; k += 4)
++            turn(last + k, end + k);
+     }
+ };
+ 
+diff --git a/src/nnue/nnue_feature_transformer.h b/src/nnue/nnue_feature_transformer.h
+index bac94b59..8896ecfc 100644
+--- a/src/nnue/nnue_feature_transformer.h
++++ b/src/nnue/nnue_feature_transformer.h
+@@ -234,6 +234,13 @@ class FeatureTransformer {
+         static_assert((HalfDimensions / 2) % OutputChunkSize == 0);
+         constexpr IndexType NumOutputChunks = HalfDimensions / 2 / OutputChunkSize;
+ 
++    #if (USE_NEON >= 8)
++        constexpr IndexType Step = 8;  // vectors of outputs that are made at a time
++    #else
++        constexpr IndexType Step = 2;
++    #endif
++        static_assert(NumOutputChunks % Step == 0);
++
+         [[maybe_unused]] const vec_t   Zero  = vec_zero();
+         [[maybe_unused]] const vec_t   FtMax = vec_set_16(FtMaxVal);
+         [[maybe_unused]] constexpr int shift = 7;
+@@ -287,8 +294,8 @@ class FeatureTransformer {
+                 // of them, which they multiply and add again for every vector
+                 asm("" : "+r"(in0), "+r"(in1), "+r"(out));
+     #endif
+-                vec_t packed[2];
+-                UNROLLED_FOR (IndexType k = 0; k < 2; ++k)
++                vec_t packed[Step];
++                UNROLLED_FOR (IndexType k = 0; k < Step; ++k)
+                 {
+                     static_assert(FtMaxVal == 255);
+ 
+@@ -338,10 +345,14 @@ class FeatureTransformer {
+                     packed[k] = out[k] = result;
+                 }
+ 
++    #if (USE_NEON >= 8)
++                cursor.record8(packed);
++    #else
+                 cursor.record2(packed[0], packed[1]);
+-                in0 += 4;
+-                in1 += 4;
+-                out += 2;
++    #endif
++                in0 += 2 * Step;
++                in1 += 2 * Step;
++                out += Step;
+             } while (out < end);
+         }
+ 
+diff --git a/src/nnue/nnz_helper.h b/src/nnue/nnz_helper.h
+index b932b916..17c66470 100644
+--- a/src/nnue/nnz_helper.h
++++ b/src/nnue/nnz_helper.h
+@@ -180,29 +180,36 @@ struct NNZInfo {
+             out = info.bitset + perspective * Dimensions / 64;
+         }
+ 
+-        #if (defined(USE_SSSE3) || defined(USE_LSX) || defined(USE_LASX) || (USE_NEON >= 8))
++        #if (USE_NEON >= 8)
++        // Eight vectors at a time: a chunk is zero if the largest of its bytes is
++        void record8(const SIMD::vec_t (&neurons)[8]) {
++            alignas(16) static constexpr u8 Bits[16] = {1, 2, 4, 8, 16, 32, 64, 128,
++                                                        1, 2, 4, 8, 16, 32, 64, 128};
++
++            const auto larger_ones = [&](int i) {
++                return vpmaxq_u8(vreinterpretq_u8_s16(neurons[i]),
++                                 vreinterpretq_u8_s16(neurons[i + 1]));
++            };
++            const auto bits_of = [&](int i) {
++                const uint8x16_t largest = vpmaxq_u8(larger_ones(i), larger_ones(i + 2));
++                return vandq_u8(vtstq_u8(largest, largest), vld1q_u8(Bits));
++            };
++
++            uint8x16_t bits = vpaddq_u8(bits_of(0), bits_of(4));
++            bits            = vpaddq_u8(bits, bits);
++            bits            = vpaddq_u8(bits, bits);
++            vst1q_lane_u32(reinterpret_cast<u32*>(out), vreinterpretq_u32_u8(bits), 0);
++            out += 4;
++        }
++        #elif (defined(USE_SSSE3) || defined(USE_LSX) || defined(USE_LASX))
+         void record2(SIMD::vec_t neurons1, SIMD::vec_t neurons2) {
+             using namespace SIMD;
+ 
+-        #ifdef USE_NEON
+-            alignas(16) static constexpr u16 Mask8[8] = {1, 16, 2, 32, 4, 64, 8, 128};
+-
+-            uint32x4_t n1 = vreinterpretq_u32_s16(neurons1);
+-            uint32x4_t n2 = vreinterpretq_u32_s16(neurons2);
+-
+-            const uint32x4_t t1 = vtstq_u32(n1, n1);
+-            const uint32x4_t t2 = vtstq_u32(n2, n2);
+-
+-            const uint16x8_t packed =
+-              vtrn1q_u16(vreinterpretq_u16_u32(t1), vreinterpretq_u16_u32(t2));
+-            const uint16x8_t bits = vandq_u16(packed, vld1q_u16(Mask8));
+-
+-            *out++ = vaddvq_u16(bits);
+-        #elif defined(__wasm__)
++            #if defined(__wasm__)
+             __m128i packed = _mm_packus_epi32(neurons1, neurons2);
+             packed         = _mm_packs_epi16(packed, packed);
+             *out++         = ~_mm_movemask_epi8(_mm_cmpeq_epi8(packed, _mm_setzero_si128()));
+-        #else
++            #else
+             auto m1 = vec_nnz(neurons1);
+             auto m2 = vec_nnz(neurons2);
+ 
+@@ -218,7 +225,7 @@ struct NNZInfo {
+                 memcpy(out, &m2, bytes);
+                 out += bytes;
+             }
+-        #endif
++            #endif
+         }
+         #elif defined(VECTOR)
+         void record2(SIMD::vec_t, SIMD::vec_t) {}
+diff --git a/src/nnue/simd.h b/src/nnue/simd.h
+index a3ee8e4a..3716e11f 100644
+--- a/src/nnue/simd.h
++++ b/src/nnue/simd.h
+@@ -46,6 +46,7 @@
+ 
+ #endif
+ 
++#include "../memory.h"
+ #include "../types.h"
+ #include "nnue_common.h"
+ 
+@@ -429,6 +430,26 @@ dotprod_m128_add_dpbusd_epi32(int32x4_t& acc, int8x16_t a, int8x16_t b) {
+ 
+     acc = vdotq_s32(acc, a, b);
+ }
++
++// Loads four bytes for a dot product with an element. Spreading them over the vector would keep one
++// of the vector units busy as well, on most cores of ARM. Clang does it all the same if it knows
++// what is loaded, and GCC inserts them into a vector of zeros.
++[[maybe_unused]] static int8x16_t dotprod_m128_load_32(const u8* bytes) {
++
++    #ifdef __GNUC__
++    int8x16_t in;
++    asm("ldr %s0, %1" : "=w"(in) : "m"(*reinterpret_cast<const u8(*)[4]>(bytes)));
++    return in;
++    #else
++    return vreinterpretq_s8_u32(vdupq_n_u32(load_as<u32>(bytes)));
++    #endif
++}
++
++[[maybe_unused]] static void
++dotprod_m128_add_element_epi32(int32x4_t& acc, int8x16_t a, int8x16_t b) {
++
++    acc = vdotq_laneq_s32(acc, b, a, 0);
++}
+ #endif
+ 
+ #if defined(USE_NEON)
+diff --git a/src/position.cpp b/src/position.cpp
+index 6e9ef426..299c557e 100644
+--- a/src/position.cpp
++++ b/src/position.cpp
+@@ -1591,11 +1591,11 @@ void Position::update_piece_threats(Piece               pc,
+     const Bitboard  sliders = (pieces(BISHOP, QUEEN) & bAttacks) | (pieces(ROOK, QUEEN) & rAttacks);
+ 
+     auto process_sliders = [&](bool addDirectAttacks) {
+-        const Bitboard noRaysContainingBB = [&] {
++        const Bitboard otherEnd = [&] {
+             if constexpr (std::is_same_v<NoRaysContaining, std::nullptr_t>)
+-                return -1;
++                return Bitboard(0);
+             else
+-                return s | noRaysContaining;
++                return square_bb(noRaysContaining);
+         }();
+ 
+         Bitboard b = sliders;
+@@ -1604,11 +1604,14 @@ void Position::update_piece_threats(Piece               pc,
+             Square sliderSq = pop_lsb(b);
+             Piece  slider   = piece_on(sliderSq);
+ 
+-            const Bitboard ray        = ray_pass_bb(sliderSq, s);
+-            const Bitboard discovered = ray & sliderAttacks & occupiedNoK;
++            // On their line, the first pieces seen from s are the slider and what it attacks
++            // through s. Along the line of the move itself nothing changes: its way is empty,
++            // so its other end is never the square of the slider or one behind it.
++            const Bitboard line       = line_through_bb(s, sliderSq);
++            const Bitboard discovered = (line & sliderAttacks & occupiedNoK) ^ sliderSq;
+ 
+             assert(!more_than_one(discovered));
+-            if (discovered && (ray & noRaysContainingBB) != noRaysContainingBB)
++            if (discovered && !(line & otherEnd))
+             {
+                 const Square threatenedSq = lsb(discovered);
+                 const Piece  threatenedPc = piece_on(threatenedSq);
+@@ -1671,17 +1674,18 @@ void Position::update_piece_threats(Piece               pc,
+ 
+ #endif
+ 
+-Key Position::prefetch_key(Move m) const {
++std::pair<Key, Key> Position::prefetch_keys(Move m) const {
+     Square from     = m.from_sq();
+     Square to       = m.to_sq();
+     Piece  pc       = piece_on(from);
+     Piece  captured = piece_on(to);
+-    Key    k        = st->key ^ Zobrist::side;
+-
+-    k ^= Zobrist::psq[captured][to] ^ Zobrist::psq[pc][to] ^ Zobrist::psq[pc][from];
++    bool   pawn     = type_of(pc) == PAWN;
++    Key    change   = Zobrist::psq[pc][to] ^ Zobrist::psq[pc][from];
++    Key    k        = st->key ^ Zobrist::side ^ Zobrist::psq[captured][to] ^ change;
+ 
+     // Captures and pawn moves set the counter back
+-    return adjust_key50<true>(k, st->rule50 * !((type_of(pc) == PAWN) | bool(captured)));
++    return {adjust_key50<true>(k, st->rule50 * !(pawn | bool(captured))),
++            (pawn ? st->pawnKey : st->nonPawnKey[sideToMove]) ^ change};
+ }
+ 
+ // Helper used to do/undo a castling move. This is a bit
+diff --git a/src/position.h b/src/position.h
+index 6590fa9e..70d71c90 100644
+--- a/src/position.h
++++ b/src/position.h
+@@ -159,7 +159,8 @@ class Position {
+ 
+     // Accessing hash keys
+     Key key() const;
+-    Key prefetch_key(Move m) const;
++    // For prefetches: the hash key after a move, and that of the pawns or pieces that moved
++    std::pair<Key, Key> prefetch_keys(Move m) const;
+     Key material_key() const;
+     int net_stack() const;
+     int net_block(Color perspective) const;
+@@ -463,8 +464,12 @@ inline bool Position::gives_check(Move m) const {
+     assert(m.is_ok());
+     assert(color_of(moved_piece(m)) == sideToMove);
+ 
++    // An int, looked up ahead of the tests: a register for the piece is short in search(), and
++    // compilers write the byte to the stack and read it back as a word, which has to wait.
++    const int pt = type_of(moved_piece(m));
++
+     if (m.type_of() == NORMAL && !(blockers_for_king(~sideToMove) & m.from_sq()))
+-        return check_squares(type_of(moved_piece(m))) & m.to_sq();
++        return check_squares(PieceType(pt)) & m.to_sq();
+ 
+     return gives_special_check(m);
+ }
+diff --git a/src/search.cpp b/src/search.cpp
+index 9b49da9e..23bbdb15 100644
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -805,10 +805,13 @@ void Search::Worker::search_aspiration_window(Stack* ss, usize multiPV, int sear
+     }
+ }
+ 
+-// Fetches the hash entry of the position after a move. prefetch_key() does not model castling,
+-// en passant or promotion exactly: for these rare moves the prefetch lands on an unused line.
++// Fetches the hash entry of the position after a move and the one of its correction entries that
++// a move without a capture changes. prefetch_keys() does not model castling, en passant or
++// promotion exactly: for these rare moves the prefetches land on unused lines.
+ sf_always_inline void Search::Worker::prefetch_entry(const Position& pos, const Move move) const {
+-    prefetch(tt.get_cluster(pos.prefetch_key(move)));
++    const auto [hashKey, placementKey] = pos.prefetch_keys(move);
++    prefetch(tt.get_cluster(hashKey));
++    prefetch(&sharedHistory.correction_entry(placementKey));
+ }
+ 
+ void Search::Worker::do_move(
+@@ -1334,9 +1337,9 @@ moves_loop:  // When in check, search starts here
+             (ss + 1)->pv = nullptr;
+ 
+         extension              = 0;
+-        const bool  capture    = pos.capture_stage(move);
+-        const bool  givesCheck = pos.gives_check(move);
+         const Piece movedPiece = pos.moved_piece(move);
++        const bool  givesCheck = pos.gives_check(move);
++        const bool  capture    = pos.capture_stage(move);
+ 
+         // Calculate new depth for this move
+         newDepth = depth - 1;
+@@ -1533,6 +1536,13 @@ moves_loop:  // When in check, search starts here
+ 
+         const auto& pawnHist = sharedHistory.pawn_entry(pos)[movedPiece][move.to_sq()];
+ 
++#if defined(USE_NEON)
++        // The hash entry of the next move is fetched while this one is searched. That helps cores
++        // of their own, and costs a little where two threads share one.
++        if (const Move next = mp.peek())
++            prefetch_entry(pos, next);
++#endif
++
+         // Step 17. Make the move
+         do_move(pos, move, givesCheck, capture, *ss);
+ 
