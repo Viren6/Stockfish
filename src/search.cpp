@@ -953,6 +953,7 @@ Value Search::Worker::search(
     (ss - 1)->reduction = 0;
     ss->statScore       = 0;
     (ss + 2)->cutoffCnt = 0;
+    (ss + 1)->ttHit     = false;
     (ss + 1)->priorNMPFailHigh = 0;
     ss->evalRecord             = VALUE_NONE;
 
@@ -1064,6 +1065,7 @@ Value Search::Worker::search(
                     Key nextPosKey                             = pos.key();
                     auto [ttHitNext, ttDataNext, ttWriterNext] = tt.probe(nextPosKey);
                     pos.undo_move(ttData.move);
+                    (ss + 1)->ttHit = true;
 
                     // Check that the ttValue after the tt move would also trigger a cutoff
                     if (!is_valid(ttDataNext.value))
@@ -1471,6 +1473,10 @@ moves_loop:  // When in check, search starts here
                                  - divide<32768>(383 * ttMoveHistory) - (ss->ply > rootDepth) * 37;
                 int tripleMargin = 70 + 267 * PvNode - 198 * !ttCapture + 79 * ss->ttPv - corrValAdj
                                  - (ss->ply > rootDepth) * 42;
+
+                // Easier when the entry behind the hash move has refused a cut
+                doubleMargin -= 50 * (ss + 1)->ttHit;
+                tripleMargin -= 50 * (ss + 1)->ttHit;
 
                 // Compare the size of the singular search tree with size expected for
                 // this depth, normalized by the typical spread at that depth.
