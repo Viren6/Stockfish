@@ -1,4 +1,4 @@
-# What is each patch in the folder patches worth in speed on ARM? Two kinds of machine, programs in turns on every core.
+# What is each patch in the folder patches worth in speed on Apple machines? Two images, programs in turns on every core.
 # Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself; two jobs of about twelve minutes.
 name: speed
 on:
@@ -19,8 +19,8 @@ jobs:
       fail-fast: false
       matrix:
         c:
-          - { name: "Neoverse, clang", id: neoverse-clang, os: ubuntu-24.04-arm, arch: armv8-dotprod, comp: clang, train: "13,12", places: 4 }
-          - { name: "Apple, clang", id: apple-clang, os: macos-15, arch: apple-silicon, comp: clang, train: "13,12", places: 3 }
+          - { name: "Apple, macOS 14", id: apple-14, os: macos-14, arch: apple-silicon, comp: clang, train: "13,12", places: 3 }
+          - { name: "Apple, macOS 26", id: apple-26, os: macos-26, arch: apple-silicon, comp: clang, train: "13,12", places: 3 }
     defaults:
       run:
         shell: bash
