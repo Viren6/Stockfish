@@ -240,11 +240,16 @@ sf_always_inline void list_changed_rows_impl(Color perspective,
 
 }  // namespace
 
-void PP_3Wide::append_active_indices(Color perspective, const Position& pos, IndexList& active) {
+void PP_3Wide::list_active_rows(Color                   perspective,
+                                const Position&         pos,
+                                const ThreatWeightType* weights,
+                                RowLists&               lists) {
     const Bitboard white = pos.pieces(WHITE, PAWN);
     const Bitboard black = pos.pieces(BLACK, PAWN);
-    for_each_pair<1>(perspective, {pos.square<KING>(perspective)}, white | black, white, black,
-                     [&](int, IndexType index) { active.push_back(index); });
+
+    for_each_pair<1>(
+      perspective, {pos.square<KING>(perspective)}, white | black, white, black,
+      [&](int, IndexType index) { *lists.added++ = RowLists::row(weights, index); });
 }
 
 void PP_3Wide::list_changed_rows(Color                   perspective,

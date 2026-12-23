@@ -42,9 +42,9 @@ class PP_3Wide {
     using IndexList                      = ValueList<u16, 256>;
     using DiffType                       = DirtyPawnPairs;
 
+#ifdef USE_AVX512ICL
     static void append_active_indices(Color perspective, const Position& pos, IndexList& active);
 
-#ifdef USE_AVX512ICL
     static void append_changed_indices(Color                   perspective,
                                        Square                  ksq,
                                        const DiffType&         diff,
@@ -64,6 +64,11 @@ class PP_3Wide {
                                             IndexType               prefetchStride = 0);
 #else
     // As in FullThreats
+    static void list_active_rows(Color                   perspective,
+                                 const Position&         pos,
+                                 const ThreatWeightType* weights,
+                                 RowLists&               lists);
+
     static void list_changed_rows(Color                   perspective,
                                   Square                  ksq,
                                   const DiffType&         diff,
