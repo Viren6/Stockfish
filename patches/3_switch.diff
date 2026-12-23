@@ -1,0 +1,165 @@
+diff --git a/src/misc.cpp b/src/misc.cpp
+index 8639ba62..e83abd46 100644
+--- a/src/misc.cpp
++++ b/src/misc.cpp
+@@ -49,6 +49,8 @@
+ 
+ namespace Stockfish {
+ 
++alignas(64) int Fetches = 255;
++
+ namespace fs = std::filesystem;
+ 
+ namespace {
+diff --git a/src/misc.h b/src/misc.h
+index 5af74f8b..c730b53f 100644
+--- a/src/misc.h
++++ b/src/misc.h
+@@ -46,6 +46,8 @@
+ 
+ namespace Stockfish {
+ 
++extern int Fetches;  // a test: which kinds of prefetches are on
++
+ using u64 = std::uint64_t;
+ using u32 = std::uint32_t;
+ using u16 = std::uint16_t;
+diff --git a/src/movepick.cpp b/src/movepick.cpp
+index 9ebd824c..03eca532 100644
+--- a/src/movepick.cpp
++++ b/src/movepick.cpp
+@@ -249,6 +249,9 @@ std::array<const char*, 6> MovePicker::history_rows(Piece pc) const {
+ // call of a function that does nothing but prefetch.
+ sf_always_inline void MovePicker::prefetch_history_rows() const {
+ 
++    if (!(Fetches & 4))
++        return;
++
+     const Color us = pos.side_to_move();
+ 
+     ROLLED_FOR (PieceType pt = PAWN; pt <= KING; ++pt)
+diff --git a/src/nnue/nnue_accumulator.cpp b/src/nnue/nnue_accumulator.cpp
+index 370aeacf..33c50733 100644
+--- a/src/nnue/nnue_accumulator.cpp
++++ b/src/nnue/nnue_accumulator.cpp
+@@ -588,8 +588,9 @@ sf_never_inline void update_accumulator(const i16*                       from,
+     #if defined(USE_AVX512)
+     // Two large tiles: there is nothing to fetch on the way, and a second copy of the loop costs
+     // more than the last tile could bring for the next update
+-    ROLLED_FOR (int i = 0; i < count; ++i)
+-        RowLists::fetch(rows[i]);
++    if (Fetches & 2)
++        ROLLED_FOR (int i = 0; i < count; ++i)
++            RowLists::fetch(rows[i]);
+ 
+     ROLLED_FOR (IndexType j = 0; j < Dimensions; increment_index(j))
+         add_rows(j, from, to, rows, signs, count, offset, [](int) {});
+@@ -597,10 +598,10 @@ sf_never_inline void update_accumulator(const i16*                       from,
+     constexpr IndexType LastTile = Dimensions - Tiling::TileHeight;
+     ROLLED_FOR (IndexType j = 0; j < LastTile; increment_index(j))
+         add_rows(j, from, to, rows, signs, count, offset,
+-                 [&](int i) { prefetch_tile(rows[i] + next_tile(j)); });
++                 [&](int i) { if (Fetches & 128) prefetch_tile(rows[i] + next_tile(j)); });
+ 
+     // The last tile fetches the first lines of the rows of the next update
+-    if (next)
++    if (next && (Fetches & 2))
+         add_rows(LastTile, from, to, rows, signs, count, offset,
+                  [&](int i) { RowLists::fetch(next->removed[i]); });
+     else
+diff --git a/src/nnue/nnue_common.h b/src/nnue/nnue_common.h
+index 04b343fe..f40aebd8 100644
+--- a/src/nnue/nnue_common.h
++++ b/src/nnue/nnue_common.h
+@@ -185,10 +185,14 @@ struct RowLists {
+     static const i8* fetched_row(const i8* weights, usize index) {
+         const i8* r = row(weights, index);
+ #if defined(USE_SSE2) && !defined(USE_AVX512)
+-        fetch(r);
++        if (Fetches & 2)
++            fetch(r);
++        else if constexpr (Changed)
++            prefetch<PrefetchRw::READ, PrefetchLoc::LOW>(r);
+ #else
+         if constexpr (Changed)
+-            prefetch<PrefetchRw::READ, PrefetchLoc::LOW>(r);
++            if (Fetches & 64)
++                prefetch<PrefetchRw::READ, PrefetchLoc::LOW>(r);
+ #endif
+         return r;
+     }
+diff --git a/src/position.cpp b/src/position.cpp
+index 8abc9ed4..dbb745d3 100644
+--- a/src/position.cpp
++++ b/src/position.cpp
+@@ -1122,7 +1122,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+     // Switch side before prefetching to get correct history entries
+     sideToMove = ~sideToMove;
+ 
+-    if (history)
++    if (history && (Fetches & 16))
+     {
+         prefetch(&history->pawn_entry(*this)[pc][to]);
+         prefetch(&history->pawn_correction_entry(*this));
+diff --git a/src/search.cpp b/src/search.cpp
+index b6c5aff8..9ca25a41 100644
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -811,7 +811,8 @@ void Search::Worker::search_aspiration_window(Stack* ss, usize multiPV, int sear
+ sf_always_inline void Search::Worker::prefetch_entry(const Position& pos, const Move move) const {
+     const auto [hashKey, placementKey] = pos.prefetch_keys(move);
+     prefetch(tt.get_cluster(hashKey));
+-    prefetch(&sharedHistory.correction_entry(placementKey));
++    if (Fetches & 1)
++        prefetch(&sharedHistory.correction_entry(placementKey));
+ }
+ 
+ void Search::Worker::do_move(
+@@ -821,9 +822,12 @@ void Search::Worker::do_move(
+     const Piece  pc = pos.moved_piece(move);
+     const Square to = move.to_sq();
+ 
++    if (Fetches & 32)
++    {
+     prefetch(&(*(&ss - 1)->continuationCorrectionHistory)[pc][to]);
+     prefetch(&(*(&ss - 3)->continuationCorrectionHistory)[pc][to]);
+     prefetch(&(*(&ss - 5)->continuationCorrectionHistory)[pc][to]);
++    }
+ 
+     ss.captureEntry = &capture_entry(captureHistory, pos, move, pos.threats_by(ALL_PIECES));
+     ss.toAttacked   = bool(pos.threats_by(ALL_PIECES) & to);
+@@ -1385,8 +1389,8 @@ moves_loop:  // When in check, search starts here
+ 
+                 // SEE based pruning for captures and checks.
+                 // Avoid pruning sacrifices of our last piece for stalemate.
+-                prefetch_entry(pos, move);
+-                fetched = true;
++                if (Fetches & 8)
++                    prefetch_entry(pos, move), fetched = true;
+ 
+                 int margin = 173 * depth + divide<1024>(captHist * 33);
+                 if (ss->inCheck)
+@@ -1426,8 +1430,8 @@ moves_loop:  // When in check, search starts here
+ 
+                 lmrDepth = std::max(lmrDepth, 0);
+ 
+-                prefetch_entry(pos, move);
+-                fetched = true;
++                if (Fetches & 8)
++                    prefetch_entry(pos, move), fetched = true;
+ 
+                 // Prune moves with negative SEE
+                 if (!pos.see_ge(move, -25 * lmrDepth * lmrDepth))
+diff --git a/src/uci.cpp b/src/uci.cpp
+index e71a76bb..d42f8cd2 100644
+--- a/src/uci.cpp
++++ b/src/uci.cpp
+@@ -151,6 +151,8 @@ void UCIEngine::loop() {
+             bench(is);
+         else if (token == BenchmarkCommand)
+             benchmark(is);
++        else if (token == "fetches")
++            is >> Fetches;
+         else if (token == "d")
+             sync_cout << engine.visualize() << sync_endl;
+         else if (token == "eval")
