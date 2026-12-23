@@ -1544,9 +1544,7 @@ moves_loop:  // When in check, search starts here
             // foretold takes longer than what it leaves out. So they are factors.
 
             // Increase reduction for cut nodes
-            r += cutNode
-               * divide<64>((4267 + 1031 * !ttData.move)
-                            * std::clamp(49 - moveCount + depth, 0, 64));
+            r += cutNode * (4267 + 1031 * !ttData.move);
 
             // Increase reduction if ttMove is a capture
             r += 1057 * ttCapture;
