@@ -2133,8 +2133,8 @@ void update_all_stats(const Position& pos,
     CapturePieceToHistory& captureHistory = workerThread.captureHistory;
     const Bitboard         threats        = pos.threats_by(ALL_PIECES);
 
-    int bonus = std::min(133 * depth - 85, 1379)
-              + std::max(378 * (bestMove == ttMove) + divide<1024>(38 * (ss - 1)->statScore), 0);
+    int bonus = std::min(133 * depth - 85, 1379) + 378 * (bestMove == ttMove)
+              + divide<1024>(38 * (ss - 1)->statScore);
     int malus = std::min(968 * depth - 235, 2244);
 
     // Important: don't remove the cast to a 64-bit number else the multiplication
