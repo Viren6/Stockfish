@@ -58,13 +58,13 @@ class FullThreats {
     using IndexList                                = ValueList<u16, MaxActiveDimensions>;
     using DiffType                                 = DirtyThreats;
 
+#ifdef USE_AVX512ICL
     static IndexType
     make_index(Color perspective, Piece attkr, Square from, Square to, Piece attkd, Square ksq);
 
     // Get a list of indices for active features
     static void append_active_indices(Color perspective, const Position& pos, IndexList& active);
 
-#ifdef USE_AVX512ICL
     // Get a list of indices for recently changed features
     static void append_changed_indices(Color                   perspective,
                                        Square                  ksq,
@@ -84,6 +84,12 @@ class FullThreats {
                                             const ThreatWeightType* prefetchBase   = nullptr,
                                             IndexType               prefetchStride = 0);
 #else
+    // List the rows of all active features, as rows to add
+    static void list_active_rows(Color                   perspective,
+                                 const Position&         pos,
+                                 const ThreatWeightType* weights,
+                                 RowLists&               lists);
+
     // List the rows of recently changed features, for one perspective or for both. The other way
     // round if the last move is taken back.
     static void list_changed_rows(Color                   perspective,
