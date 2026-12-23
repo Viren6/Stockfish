@@ -1,4 +1,4 @@
-# Where does the time go on ARM? Three versions of one program (master, v3, v4), two kinds of machine, sampled address by address.
+# Where does the time go on ARM? Three versions of one program (master, speedups, v5), two kinds of machine, sampled address by address.
 # Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself; two jobs of about ten minutes.
 name: speed
 on:
@@ -14,13 +14,13 @@ jobs:
   profile:
     name: ${{ matrix.c.name }}
     runs-on: ${{ matrix.c.os }}
-    timeout-minutes: 12
+    timeout-minutes: 14
     strategy:
       fail-fast: false
       matrix:
         c:
-          - { name: "Neoverse, clang", id: neoverse-clang, os: ubuntu-24.04-arm, arch: armv8-dotprod, comp: clang, what: "master v3 v4", race: "master=bin/master v3=bin/v3 v4=bin/v4 v4_copy=bin/v4_copy", rounds: 24 }
-          - { name: "Apple, clang", id: apple-clang, os: macos-15, arch: apple-silicon, comp: clang, what: "master v3 v4", race: "master=bin/master v3=bin/v3 v4=bin/v4", rounds: 24 }
+          - { name: "Neoverse, clang", id: neoverse-clang, os: ubuntu-24.04-arm, arch: armv8-dotprod, comp: clang, what: "master speedups v5", race: "master=bin/master speedups=bin/speedups v5=bin/v5 v5_copy=bin/v5_copy", rounds: 24 }
+          - { name: "Apple, clang", id: apple-clang, os: macos-15, arch: apple-silicon, comp: clang, what: "master speedups v5", race: "master=bin/master speedups=bin/speedups v5=bin/v5", rounds: 24 }
     defaults:
       run:
         shell: bash
@@ -28,11 +28,11 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with: { path: tool, persist-credentials: false }
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with: { path: master, ref: 358d194869379c360bc59992efd73783fbd203ee, persist-credentials: false }
+        with: { path: master, ref: 2f24354ca86b97ebfad8914584080d611c80e1c5, persist-credentials: false }
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with: { path: v3, ref: e7be91d1627a18d9d178c991d81aa582cd6b7001, persist-credentials: false }
+        with: { path: speedups, ref: 20b8d48188728f37fd367147701e791284cba0bc, persist-credentials: false }
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with: { path: v4, ref: ed821f4d7f39f16c898ff43491b190fa544a84a7, persist-credentials: false }
+        with: { path: v5, ref: 74fe2af2be30d9fdad5e223023a95f2f2b941282, persist-credentials: false }
       - name: Tools
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
@@ -54,15 +54,15 @@ jobs:
             mv $d/src/stockfish bin/$d
             echo "$d built in $((SECONDS - t)) s"
           done
-          for d in master v4; do cp bin/$d bin/${d}_copy; done
+          for d in master v5; do cp bin/$d bin/${d}_copy; done
       - name: The machine and its counters
         run: python3 tool/facts.py --runs=2 $(for d in ${{ matrix.c.what }}; do echo $d=bin/$d; done)
       - name: Speed of all together
         run: python3 tool/latin.py --rounds=${{ matrix.c.rounds }} --bench="16 1 13" --notice="speed on ${{ matrix.c.id }}" --mixed ${{ matrix.c.race }}
       - name: Where master spends its time
         run: python3 tool/prof.py master=bin/master
-      - name: Where v3 spends its time
-        if: contains(matrix.c.what, 'v3')
-        run: python3 tool/prof.py v3=bin/v3
-      - name: Where v4 spends its time
-        run: python3 tool/prof.py v4=bin/v4
+      - name: Where speedups spends its time
+        if: contains(matrix.c.what, 'speedups')
+        run: python3 tool/prof.py speedups=bin/speedups
+      - name: Where v5 spends its time
+        run: python3 tool/prof.py v5=bin/v5
