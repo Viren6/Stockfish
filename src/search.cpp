@@ -1167,7 +1167,7 @@ Value Search::Worker::search(
     // The more the static evaluation has gained since our last move, the earlier it comes
     if (cutNode
         && ss->staticEval + 50 * ss->priorNMPFailHigh
-             >= beta - 14 * depth - 46 * improving + 368
+             >= beta - 13 * depth - 46 * improving + 390
                   - (is_valid((ss - 2)->staticEval)
                        ? divide<1024>(
                            94 * std::clamp(ss->staticEval - (ss - 2)->staticEval, -400, 400))
@@ -1214,10 +1214,6 @@ Value Search::Worker::search(
                 return nullValue;
             }
         }
-        // If the null move search only just failed low, a real move is likely
-        // to hold beta, so search the rest of the node one ply shallower.
-        else if (nullValue >= beta - 57 && depth >= 2)
-            depth--;
     }
 
     improving |= ss->staticEval >= beta + 100;
