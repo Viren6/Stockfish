@@ -1,5 +1,5 @@
 # Where does the time go on ARM? Three versions of one program (master, v3, v4), two kinds of machine, sampled address by address.
-# Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself; three jobs of about ten minutes.
+# Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself; two jobs of about ten minutes.
 name: speed
 on:
   push:
@@ -20,7 +20,6 @@ jobs:
       matrix:
         c:
           - { name: "Neoverse, clang", id: neoverse-clang, os: ubuntu-24.04-arm, arch: armv8-dotprod, comp: clang, what: "master v3 v4", race: "master=bin/master v3=bin/v3 v4=bin/v4 v4_copy=bin/v4_copy", rounds: 24 }
-          - { name: "Neoverse, g++", id: neoverse-gcc, os: ubuntu-24.04-arm, arch: armv8-dotprod, comp: gcc, what: "master v4", race: "master=bin/master master_copy=bin/master_copy v4=bin/v4 v4_copy=bin/v4_copy", rounds: 24 }
           - { name: "Apple, clang", id: apple-clang, os: macos-15, arch: apple-silicon, comp: clang, what: "master v3 v4", race: "master=bin/master v3=bin/v3 v4=bin/v4", rounds: 24 }
     defaults:
       run:
