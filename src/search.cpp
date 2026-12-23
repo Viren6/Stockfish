@@ -71,6 +71,20 @@ inline int lmr_history(int history, int depth) {
     return int(i64(history) * Multipliers[std::min(depth, 16)] / Scale);
 }
 
+inline int all_node_reduction(int r, int depth) {
+    // r * 268 / (256 * depth + 286) by a rounded up reciprocal. That is exact
+    // as long as numerator times divisor stays below 2^40.
+    constexpr i64         Scale       = i64(1) << 40;
+    static constexpr auto Multipliers = [] {
+        std::array<int, MAX_PLY> table{};
+        for (int d = 1; d < MAX_PLY; ++d)
+            table[d] = int((Scale + 256 * d + 285) / (256 * d + 286));
+        return table;
+    }();
+    assert(depth > 0 && depth < MAX_PLY && std::abs(r) < 60000);
+    return int(i64(r * 268) * Multipliers[depth] / Scale);
+}
+
 namespace TB = Tablebases;
 
 void syzygy_extend_pv(const OptionsMap&            options,
@@ -1338,7 +1352,8 @@ moves_loop:  // When in check, search starts here
         if (!rootNode && pos.non_pawn_material(us) && !is_loss(bestValue))
         {
             // Skip quiet moves if movecount exceeds our threshold
-            if (moveCount >= (4 + depth * depth) / (3 - improving - ss->ttPv))
+            // (moveCount >= (4 + depth * depth) / (3 - improving - ss->ttPv), without the division)
+            if ((moveCount + 1) * (3 - improving - ss->ttPv) > 4 + depth * depth)
                 mp.skip_quiet_moves();
 
             // Reduced depth of the next LMR search
@@ -1572,7 +1587,7 @@ moves_loop:  // When in check, search starts here
 
             // Scale up reductions for expected ALL nodes
             if (allNode)
-                r += r * 268 / (256 * depth + 286);
+                r += all_node_reduction(r, depth);
 
             // When seeking a mate, reduce non-checking moves more and checking moves less
             if (seekMate && r > 0)
