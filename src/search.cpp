@@ -1341,8 +1341,6 @@ moves_loop:  // When in check, search starts here
         if (ss->ttPv)
             r += 929;
 
-        bool fetched = false;
-
         // Step 15. Pruning at shallow depths.
         // Depth conditions are important for mate finding.
         if (!rootNode && pos.non_pawn_material(us) && !is_loss(bestValue))
@@ -1374,9 +1372,6 @@ moves_loop:  // When in check, search starts here
 
                 // SEE based pruning for captures and checks.
                 // Avoid pruning sacrifices of our last piece for stalemate.
-                prefetch_entry(pos, move);
-                fetched = true;
-
                 const int margin = 173 * depth + divide<1024>(captHist * 33);
                 if ((alpha >= VALUE_DRAW || pos.non_pawn_material(us) != PieceValue[movedPiece])
                     && !pos.see_ge(move, -margin))
@@ -1412,17 +1407,13 @@ moves_loop:  // When in check, search starts here
 
                 lmrDepth = std::max(lmrDepth, 0);
 
-                prefetch_entry(pos, move);
-                fetched = true;
-
                 // Prune moves with negative SEE
                 if (!pos.see_ge(move, -25 * lmrDepth * lmrDepth))
                     continue;
             }
         }
 
-        if (!fetched)
-            prefetch_entry(pos, move);
+        prefetch_entry(pos, move);
 
         // Step 16. Singular Extensions
         //
