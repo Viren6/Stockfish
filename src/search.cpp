@@ -799,13 +799,16 @@ void Search::Worker::search_aspiration_window(Stack* ss, usize multiPV, int sear
     }
 }
 
+// Fetches the hash entry of the position after a move. prefetch_key() does not model castling,
+// en passant or promotion exactly: for these rare moves the prefetch lands on an unused line.
+sf_always_inline void Search::Worker::prefetch_entry(const Position& pos, const Move move) const {
+    prefetch(tt.get_cluster(pos.prefetch_key(move)));
+}
+
 void Search::Worker::do_move(
   Position& pos, const Move move, const bool givesCheck, const bool capture, Stack& ss) {
-    // prefetch_key() does not model castling, en passant or promotion exactly.
-    // The correction-history prefetches also approximate castling and promotion.
+    // The correction-history prefetches approximate castling and promotion.
     // For these rare moves the prefetches land on unused lines.
-    prefetch(tt.get_cluster(pos.prefetch_key(move)));
-
     const Piece  pc = pos.moved_piece(move);
     const Square to = move.to_sq();
 
@@ -1246,6 +1249,7 @@ Value Search::Worker::search(
 
             assert(pos.capture_stage(move));
 
+            prefetch_entry(pos, move);
             do_move(pos, move, pos.gives_check(move), true, *ss);
             // Perform a preliminary qsearch to verify that the move holds
             value = -qsearch<NonPV>(pos, ss + 1, -probCutBeta, -probCutBeta + 1);
@@ -1340,6 +1344,8 @@ moves_loop:  // When in check, search starts here
         if (ss->ttPv)
             r += 929;
 
+        bool fetched = false;
+
         // Step 15. Pruning at shallow depths.
         // Depth conditions are important for mate finding.
         if (!rootNode && pos.non_pawn_material(us) && !is_loss(bestValue))
@@ -1369,6 +1375,9 @@ moves_loop:  // When in check, search starts here
 
                 // SEE based pruning for captures and checks.
                 // Avoid pruning sacrifices of our last piece for stalemate.
+                prefetch_entry(pos, move);
+                fetched = true;
+
                 int margin = 173 * depth + captHist * 33 / 1024;
                 if (ss->inCheck)
                     margin = std::min(margin, 2048);
@@ -1407,11 +1416,17 @@ moves_loop:  // When in check, search starts here
 
                 lmrDepth = std::max(lmrDepth, 0);
 
+                prefetch_entry(pos, move);
+                fetched = true;
+
                 // Prune moves with negative SEE
                 if (!pos.see_ge(move, -25 * lmrDepth * lmrDepth))
                     continue;
             }
         }
+
+        if (!fetched)
+            prefetch_entry(pos, move);
 
         // Step 16. Singular Extensions
         //
@@ -1973,10 +1988,15 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
             if (!capture)
                 continue;
 
+            prefetch_entry(pos, move);
+
             // Do not search moves with bad enough SEE values
             if (!pos.see_ge(move, -74))
                 continue;
         }
+
+        else
+            prefetch_entry(pos, move);
 
         // Step 7. Make and search the move
         do_move(pos, move, givesCheck, capture, *ss);
