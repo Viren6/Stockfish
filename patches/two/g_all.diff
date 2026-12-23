@@ -16,41 +16,10 @@ index e5042146..d475f7e2 100644
 -
  }  // namespace Stockfish::Attacks
 diff --git a/src/attacks.h b/src/attacks.h
-index 1b712527..7ce4087c 100644
+index 1b712527..1f0ec0b2 100644
 --- a/src/attacks.h
 +++ b/src/attacks.h
-@@ -47,6 +47,17 @@ inline Bitboard byteswap_bb(Bitboard b) {
- #endif
- }
- 
-+// The ranks in reverse order, on ARM the files too. There Clang would compute two lines at
-+// once in vector registers, but the way to these and back takes longer than all the rest.
-+inline Bitboard reverse_bb(Bitboard b) {
-+#if defined(__aarch64__) && defined(__GNUC__)
-+    asm("rbit %0, %1" : "=r"(b) : "r"(b));
-+    return b;
-+#else
-+    return byteswap_bb(b);
-+#endif
-+}
-+
- // Sliding attacks by hyperbola quintessence,
- // see https://www.chessprogramming.org/Hyperbola_Quintessence
- struct alignas(32) DualMagic {
-@@ -119,10 +130,10 @@ sf_always_inline std::pair<Bitboard, Bitboard> both_attacks_bb(Square s, Bitboar
-     return {Bitboard(wasm_i64x2_extract_lane(diags, 0) | wasm_i64x2_extract_lane(diags, 1)),
-             Bitboard(wasm_i64x2_extract_lane(file, 0)) | rankAttacks};
- #else
--    const Bitboard rr        = byteswap_bb(m.square);
-+    const Bitboard rr        = reverse_bb(m.square);
-     const auto     hyperbola = [&](Bitboard mask) {
-         const Bitboard o = occupied & mask;
--        return ((o - m.square) ^ byteswap_bb(byteswap_bb(o) - rr)) & mask;
-+        return ((o - m.square) ^ reverse_bb(reverse_bb(o) - rr)) & mask;
-     };
- 
-     return {hyperbola(m.maskDiag) | hyperbola(m.maskAntidiag), hyperbola(m.maskFile) | rankAttacks};
-@@ -134,7 +145,6 @@ using SquarePairBB = std::array<SquareBB, SQUARE_NB>;
+@@ -134,7 +134,6 @@ using SquarePairBB = std::array<SquareBB, SQUARE_NB>;
  
  extern const SquarePairBB LineBB;
  extern const SquarePairBB BetweenBB;
@@ -58,7 +27,7 @@ index 1b712527..7ce4087c 100644
  
  // horizontal/vertical/diagonal line passing through s1 and s2
  inline Bitboard line_bb(Square s1, Square s2) {
-@@ -149,12 +159,6 @@ inline Bitboard between_bb(Square s1, Square s2) {
+@@ -149,12 +148,6 @@ inline Bitboard between_bb(Square s1, Square s2) {
      return BetweenBB[s1][s2];
  }
  
@@ -71,7 +40,7 @@ index 1b712527..7ce4087c 100644
  // diagonal / antidiagonal passing through s, excluding s
  inline Bitboard diag_mask_bb(Square s) {
      assert(is_ok(s));
-@@ -166,6 +170,21 @@ inline Bitboard antidiag_mask_bb(Square s) {
+@@ -166,6 +159,21 @@ inline Bitboard antidiag_mask_bb(Square s) {
      return DualMagics[s].maskAntidiag;
  }
  
@@ -93,19 +62,6 @@ index 1b712527..7ce4087c 100644
  // Returns the bitboard of target square for the given step
  // from the given square. If the step is off the board, returns empty bitboard.
  constexpr Bitboard safe_destination(Square s, int step) {
-diff --git a/src/history.h b/src/history.h
-index 96f6e257..9849ef15 100644
---- a/src/history.h
-+++ b/src/history.h
-@@ -219,6 +219,8 @@ struct SharedHistories {
-         return correctionHistory[pos.pawn_key() & sizeMinus1];
-     }
- 
-+    const auto& correction_entry(Key key) const { return correctionHistory[key & sizeMinus1]; }
-+
-     template<Color c>
-     auto& nonpawn_correction_entry(const Position& pos) {
-         return correctionHistory[pos.non_pawn_key(c) & sizeMinus1];
 diff --git a/src/misc.h b/src/misc.h
 index 5af74f8b..811f7740 100644
 --- a/src/misc.h
@@ -123,158 +79,211 @@ index 5af74f8b..811f7740 100644
      const T* begin() const { return values_; }
      const T* end() const { return values_ + size_; }
      const T& operator[](int index) const { return values_[index]; }
-diff --git a/src/movegen.cpp b/src/movegen.cpp
-index d8b213f2..1c3f7e23 100644
---- a/src/movegen.cpp
-+++ b/src/movegen.cpp
-@@ -63,19 +63,35 @@ inline Move* splat_moves(Move* moveList, Square from, Bitboard to_bb) {
- 
- #else
- 
-+// Hardly ever more than one capture to a side, so there is no jump for the first one
- template<Direction offset>
- inline Move* splat_pawn_moves(Move* moveList, Bitboard to_bb) {
--    while (to_bb)
-+    do
-     {
--        Square to   = pop_lsb(to_bb);
--        *moveList++ = Move(to - offset, to);
--    }
-+        const Square to = lsb(to_bb | square_bb(SQ_H8));
-+
-+        *moveList = Move(to - offset, to);
-+        moveList += bool(to_bb);
-+        to_bb &= to_bb - 1;
-+    } while (to_bb);
-+
-     return moveList;
- }
- 
-+// Two moves at a time without a jump, as most pieces have no more than two and nobody can foretell
-+// how many. What is written after the last one will be written over.
- inline Move* splat_moves(Move* moveList, Square from, Bitboard to_bb) {
--    while (to_bb)
--        *moveList++ = Move(from, pop_lsb(to_bb));
-+    do
-+    {
-+        const Bitboard others = to_bb & (to_bb - 1);
-+
-+        moveList[0] = Move(from, lsb(to_bb | square_bb(SQ_H8)));
-+        moveList[1] = Move(from, lsb(others | square_bb(SQ_H8)));
-+        moveList += bool(to_bb) + bool(others);
-+
-+        to_bb = others & (others - 1);
-+    } while (to_bb);
-+
-     return moveList;
- }
- 
 diff --git a/src/movepick.cpp b/src/movepick.cpp
-index 9ebd824c..0120159c 100644
+index 9ebd824c..be1976e5 100644
 --- a/src/movepick.cpp
 +++ b/src/movepick.cpp
-@@ -26,6 +26,8 @@
+@@ -58,10 +58,10 @@ enum Stages : i8 {
+ namespace {
  
- #ifdef USE_AVX512ICL
-     #include <immintrin.h>
-+#elif defined(USE_NEON)
-+    #include <arm_neon.h>
- #endif
- 
- #include "attacks.h"
-@@ -745,8 +747,27 @@ int MovePicker::largest_key_below(int key) const {
-     // Taken as unsigned numbers, the differences to smaller keys are larger than those to others
-     u32 best = 0;
- 
-+#if defined(USE_NEON) && USE_NEON >= 8
-+    // Four maxima side by side: with a single one every step would have to wait for the one before,
-+    // which takes two cycles on these processors
-+    static_assert(KeyBlock == 16);
-+    const uint32x4_t below      = vdupq_n_u32(u32(key));
-+    uint32x4_t       largest[4] = {vdupq_n_u32(0), vdupq_n_u32(0), vdupq_n_u32(0), vdupq_n_u32(0)};
-+
-+    ROLLED_FOR (int i = 0; i < end; i += KeyBlock)
-+        UNROLLED_FOR (int k = 0; k < 4; ++k)
-+        {
-+            const uint32x4_t next = vreinterpretq_u32_s32(vld1q_s32(&keys[i + 4 * k]));
-+
-+            largest[k] = vmaxq_u32(largest[k], vsubq_u32(next, below));
-+        }
-+
-+    best =
-+      vmaxvq_u32(vmaxq_u32(vmaxq_u32(largest[0], largest[1]), vmaxq_u32(largest[2], largest[3])));
-+#else
-     for (int i = 0; i < end; ++i)
-         best = std::max(best, u32(keys[i]) - u32(key));
-+#endif
- 
-     return best >> 31 ? int(best + u32(key)) : NoKey;
- }
-@@ -825,6 +846,21 @@ Move MovePicker::select(Pred filter) {
-     return Move::none();
+ // Weights of the order of quiet moves, used by both versions of the scoring below
+-constexpr int LesserWeight       = 20;     // times the piece: attacked by a lesser piece
+-constexpr int HangingWeight      = 20;     // times the piece: attacked and not defended
+-constexpr int PrevWeight         = 20;     // times the piece: attacked by the piece just moved
+-constexpr int WardWeight         = 40;     // times the piece that loses its only defender
++constexpr int LesserWeight       = 20;  // times the piece: attacked by a lesser piece
++constexpr int HangingWeight      = 20;  // times the piece: attacked and not defended
++constexpr int PrevWeight         = 20;  // times the piece: attacked by the piece just moved
++constexpr int WardWeight         = 40;  // times the piece that loses its only defender
+ constexpr int CheckBonus         = 16384;
+ constexpr int RookCheckBonus     = 6000;
+ constexpr int LosingCheckPenalty = 30000;
+@@ -140,6 +140,25 @@ sf_always_inline __m512i masks_by_square(__m512i masks) {
+     return _mm512_gf2p8affine_epi64_epi8(_mm512_set1_epi64(0x8040201008040201), ranks, 0);
  }
  
-+#if defined(USE_NEON)
-+// The move that will be given out next if nothing changes, only to fetch data for it. There is no
-+// list yet while the move of the transposition table is searched.
-+Move MovePicker::peek() const {
++// The values at 16 places of a table. To load them one by one takes fewer operations than a gather
++// instruction on AMD, and Intel's processors before Sapphire Rapids gather slowly since their
++// microcode closes the leak called Downfall.
++template<typename T>
++sf_always_inline __m512i look_up(const T* table, __m512i places) {
++    alignas(64) u32 p[16];
++    _mm512_store_si512(p, places);
 +
-+    if (stage == INIT_FIRST_STAGE || (skipQuiets && stage != GOOD_CAPTURE))
-+        return Move::none();
++    const auto at = [&](int i) { return table[p[i]]; };
 +
-+    const int i = stage == GOOD_REST || stage == BAD_REST ? rest
-+                : nextKey == NoKey                        ? count
-+                                                          : -nextKey & (KeyScale - 1);
-+    return i < count ? moves[i] : Move::none();
++    if constexpr (sizeof(T) == 4)
++        return _mm512_setr_epi32(at(0), at(1), at(2), at(3), at(4), at(5), at(6), at(7), at(8),
++                                 at(9), at(10), at(11), at(12), at(13), at(14), at(15));
++    else
++        return _mm512_cvtepi16_epi32(_mm256_setr_epi16(at(0), at(1), at(2), at(3), at(4), at(5),
++                                                       at(6), at(7), at(8), at(9), at(10), at(11),
++                                                       at(12), at(13), at(14), at(15)));
 +}
-+#endif
 +
- // This is the most important method of the MovePicker class. We emit one
- // new legal move on every call until there are no more moves left,
- // picking the move with the highest score from a list of generated moves.
-diff --git a/src/movepick.h b/src/movepick.h
-index debb9721..642370e1 100644
---- a/src/movepick.h
-+++ b/src/movepick.h
-@@ -59,20 +59,23 @@ class MovePicker {
-     MovePicker(const Position&, Move, int, const CapturePieceToHistory*);
-     Move next_move();
-     void skip_quiet_moves(bool skip);
-+#if defined(USE_NEON)
-+    Move peek() const;
-+#endif
+ // A table with one entry per piece, the same for both colors
+ template<typename F>
+ constexpr auto by_piece(F f) {
+@@ -153,17 +172,20 @@ constexpr int mask_bit(int pt) { return 1 << (7 - pt); }
  
-    private:
-     // Whatever works with vectors is not inlined: next_move() would have to align its stack at
-     // every call, and lose a register for that
-     template<GenType T>
--    void generate_and_score();
--    void generate_quiets();
--    void finish_quiets(int best);
-+    void                       generate_and_score();
-+    void                       generate_quiets();
-+    void                       finish_quiets(int best);
-     const PieceToHistory&      continuation_history(int i) const;
-     std::array<const char*, 6> history_rows(Piece pc) const;
-     void                       prefetch_history_rows() const;
--    int  largest_key_below(int key) const;
--    Move next_in_order();
--    Move next_capture();
-+    int                        largest_key_below(int key) const;
-+    Move                       next_in_order();
-+    Move                       next_capture();
-     template<typename Pred>
-     Move select(Pred);
-     Move best_quiet(int score);
-@@ -90,7 +93,7 @@ class MovePicker {
-     Stages                       stage;
-     Stages                       first_stage;
-     int                          threshold;
--    Depth                        depth = 0;
-+    Depth                        depth      = 0;
-     Square                       prevSq     = SQ_NONE;
-     bool                         skipQuiets = false;
+ alignas(64) constexpr auto RowStart = by_piece([](int pt) { return SQUARE_NB * pt; });
+ template<int Weight>
+-alignas(64) constexpr auto PieceWeight =
+-  by_piece([](int pt) { return pt <= QUEEN ? Weight * PieceValue[pt] : 0; });
+-alignas(64) constexpr auto CheckScore =
+-  by_piece([](int pt) { return CheckBonus + (pt == ROOK) * RookCheckBonus; });
+-alignas(64) constexpr auto CheckBit =
+-  by_piece([](int pt) { return pt >= PAWN && pt <= QUEEN ? mask_bit(pt) : 0; });
+-alignas(64) constexpr auto LesserBits = by_piece([](int pt) {
++alignas(64) constexpr auto PieceWeight = by_piece([](int pt) {
++    return pt <= QUEEN ? Weight * PieceValue[pt] : 0;
++});
++alignas(64) constexpr auto CheckScore  = by_piece([](int pt) {
++    return CheckBonus + (pt == ROOK) * RookCheckBonus;
++});
++alignas(64) constexpr auto CheckBit    = by_piece([](int pt) {
++    return pt >= PAWN && pt <= QUEEN ? mask_bit(pt) : 0;
++});
++alignas(64) constexpr auto LesserBits  = by_piece([](int pt) {
+     return pt == KNIGHT || pt == BISHOP ? mask_bit(PAWN)
+-         : pt == ROOK                   ? mask_bit(PAWN) | mask_bit(KNIGHT) | mask_bit(BISHOP)
+-         : pt == QUEEN ? mask_bit(PAWN) | mask_bit(KNIGHT) | mask_bit(BISHOP) | mask_bit(ROOK)
+-                       : 0;
++          : pt == ROOK                   ? mask_bit(PAWN) | mask_bit(KNIGHT) | mask_bit(BISHOP)
++          : pt == QUEEN ? mask_bit(PAWN) | mask_bit(KNIGHT) | mask_bit(BISHOP) | mask_bit(ROOK)
++                        : 0;
+ });
+ #else
+ // The sums 2 * pawnHistory + continuation histories for the moves of one side. A type of piece and
+@@ -286,8 +308,8 @@ sf_never_inline void MovePicker::generate_and_score() {
  
+         int value;
+         if constexpr (Type == CAPTURES)
+-            value = capture_entry(*captureHistory, pos, m, threats)
+-                  + ScaledPieceValue<7>[capturedPiece];
++            value =
++              capture_entry(*captureHistory, pos, m, threats) + ScaledPieceValue<7>[capturedPiece];
+ 
+         else if (pos.capture_stage(m))
+             value = PieceValue[capturedPiece] + CaptureBonus;
+@@ -347,10 +369,10 @@ sf_never_inline void MovePicker::generate_quiets() {
+             continue;
+ 
+         // A pawn protects a square from where a pawn of the other color would attack it
+-        const Piece pc                = Piece(pos.piece_on(lsb(d)) ^ 8);
+-        defender[i]                   = d;
+-        leaving[i]                    = ~Attacks::piece_attacks_bb(pc, s, pos.pieces() ^ d);
+-        wardPenalty[TableSize + i]    = penalty;
++        const Piece pc             = Piece(pos.piece_on(lsb(d)) ^ 8);
++        defender[i]                = d;
++        leaving[i]                 = ~Attacks::piece_attacks_bb(pc, s, pos.pieces() ^ d);
++        wardPenalty[TableSize + i] = penalty;
+     }
+ 
+     // The six [piece][to] tables are summed up row by row for every type of piece there is.
+@@ -365,7 +387,7 @@ sf_never_inline void MovePicker::generate_quiets() {
+     const auto table = [](const auto& t) { return _mm512_load_si512(t.data()); };
+ 
+     // One byte for every square. Threats: bit 7 for all pieces, the next ones for each type.
+-    const int*    mainHist   = reinterpret_cast<const int*>(&(*mainHistory)[us]);
++    const i16*    mainHist   = reinterpret_cast<const i16*>(&(*mainHistory)[us]);
+     const __m512i board      = _mm512_loadu_si512(pos.piece_array().data());
+     const __m512i threats    = masks_by_square(_mm512_loadu_si512(pos.all_threats()));
+     const __m512i slots      = _mm512_loadu_si512(QuietSums::Slots.data());
+@@ -388,9 +410,8 @@ sf_never_inline void MovePicker::generate_quiets() {
+     for (int i = 0; i < n; i += 16)
+     {
+         const u16     valid = u16(_bzhi_u32(0xFFFF, std::min(n - i, 16)));
+-        const __m512i zero  = _mm512_setzero_si512();
+-        const __m512i m     = _mm512_cvtepu16_epi32(
+-          _mm256_loadu_si256(reinterpret_cast<const __m256i*>(moves + i)));
++        const __m512i m     = _mm512_maskz_cvtepu16_epi32(
++          valid, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(moves + i)));
+ 
+         // Byte lookups use the lowest six bits of an index, those of 16 numbers the lowest four
+         const auto byte = [](__m512i index, __m512i bytes) {
+@@ -407,16 +428,16 @@ sf_never_inline void MovePicker::generate_quiets() {
+         const __m512i setsFrom    = byte(from, checks);
+         const u16     attacked    = bits(threatsTo, 1 << 7);
+ 
+-        const __m512i cell = _mm512_ternarylogic_epi32(
+-          _mm512_permutexvar_epi32(pc, table(RowStart)), _mm512_permutexvar_epi8(m, slots),
+-          _mm512_set1_epi32(63), 0xF8);
++        const __m512i cell =
++          _mm512_ternarylogic_epi32(_mm512_permutexvar_epi32(pc, table(RowStart)),
++                                    _mm512_permutexvar_epi8(m, slots), _mm512_set1_epi32(63), 0xF8);
+ 
+         // histories
+-        __m512i       value = _mm512_mask_i32gather_epi32(zero, valid, cell, sums.rows, 4);
+         const __m512i entry =
+           _mm512_mask_or_epi32(m, attacked, m, _mm512_set1_epi32(UINT_16_HISTORY_SIZE));
+-        const __m512i main = _mm512_mask_i32gather_epi32(zero, valid, entry, mainHist, 2);
+-        value = _mm512_add_epi32(value, _mm512_srai_epi32(_mm512_slli_epi32(main, 16), 15));
++        const __m512i main = look_up(mainHist, entry);
++
++        __m512i value = _mm512_add_epi32(look_up(sums.rows, cell), _mm512_slli_epi32(main, 1));
+ 
+         // penalty for moving to a square threatened by a lesser piece
+         // or bonus for escaping an attack by a lesser piece.
+@@ -449,9 +470,8 @@ sf_never_inline void MovePicker::generate_quiets() {
+         value =
+           _mm512_mask_add_epi32(value, bits(setsFrom, HangingBit), value,
+                                 _mm512_permutexvar_epi32(pc, table(PieceWeight<HangingWeight>)));
+-        value =
+-          _mm512_mask_add_epi32(value, bits(setsFrom, PrevBit), value,
+-                                _mm512_permutexvar_epi32(pc, table(PieceWeight<PrevWeight>)));
++        value = _mm512_mask_add_epi32(value, bits(setsFrom, PrevBit), value,
++                                      _mm512_permutexvar_epi32(pc, table(PieceWeight<PrevWeight>)));
+ 
+         // penalty for leaving the ward
+         const __m512i d    = byte(from, defenderOf);
+@@ -523,17 +543,14 @@ sf_never_inline void MovePicker::generate_quiets() {
+     }
+ 
+     if (prevSq != SQ_NONE && (pos.pieces(~us) & prevSq))
+-        attackedByPrev =
+-          ours & Attacks::piece_attacks_bb(pos.piece_on(prevSq), prevSq, occupied);
++        attackedByPrev = ours & Attacks::piece_attacks_bb(pos.piece_on(prevSq), prevSq, occupied);
+ 
+     // The first cells of our pieces
+     const Piece     none = make_piece(us, NO_PIECE_TYPE);
+-    const QuietSums sums{&sharedHistory->pawn_entry(pos)[none][SQ_A1],
+-                         &continuation_history(1)[none][SQ_A1],
+-                         &continuation_history(2)[none][SQ_A1],
+-                         &continuation_history(3)[none][SQ_A1],
+-                         &continuation_history(4)[none][SQ_A1],
+-                         &continuation_history(6)[none][SQ_A1]};
++    const QuietSums sums{
++      &sharedHistory->pawn_entry(pos)[none][SQ_A1], &continuation_history(1)[none][SQ_A1],
++      &continuation_history(2)[none][SQ_A1],        &continuation_history(3)[none][SQ_A1],
++      &continuation_history(4)[none][SQ_A1],        &continuation_history(6)[none][SQ_A1]};
+ 
+     // Bonus for a piece that is attacked by a lesser one, hangs or is attacked by the last move
+     const auto standing = [&](PieceType pt, Square from) {
+@@ -639,11 +656,11 @@ sf_never_inline void MovePicker::generate_quiets() {
+         {
+             const Square from    = pop_lsb(free ? free : tied);
+             Bitboard     targets = ~occupied
+-#ifdef USE_AVX2
++    #ifdef USE_AVX2
+                              & Attacks::piece_attacks_bb(make_piece(us, pt), from, occupied);
+-#else
++    #else
+                              & Attacks::attacks_bb(pt, from, occupied);
+-#endif
++    #endif
+             if (pinned & from)
+                 targets &= Attacks::line_bb(ksq, from);
+             if (pt == KING)
+@@ -860,7 +877,7 @@ dispatch:
+         goto dispatch;
+ 
+     case GOOD_CAPTURE :
+-    good_capture:
++good_capture:
+         if (const Move move = select([&](Move m, int score) {
+                 if (pos.see_ge(m, divide<18>(-score)))
+                     return true;
 diff --git a/src/nnue/features/full_threats.cpp b/src/nnue/features/full_threats.cpp
 index 2cb7b85e..9eb77c9d 100644
 --- a/src/nnue/features/full_threats.cpp
@@ -336,219 +345,6 @@ index 300bf8a5..5bc8728d 100644
      };
  
      for_each_pair(perspective, ksq,
-diff --git a/src/nnue/layers/affine_transform.h b/src/nnue/layers/affine_transform.h
-index 9fee8dd9..8895f283 100644
---- a/src/nnue/layers/affine_transform.h
-+++ b/src/nnue/layers/affine_transform.h
-@@ -381,11 +381,23 @@ class AffineTransform {
-             vec_t               sum0      = vec_setzero();
-             const auto          row0      = reinterpret_cast<const vec_t*>(&weights[0]);
- 
-+    #if defined(USE_NEON_DOTPROD)
-+            // Two sums, as Apple silicon has to wait for one before it can add to it
-+            vec_t sum1 = vec_setzero();
-+            static_assert(NumChunks % 2 == 0);
-+            for (int j = 0; j < int(NumChunks); j += 2)
-+            {
-+                vec_add_dpbusd_32(sum0, inputVector[j], row0[j]);
-+                vec_add_dpbusd_32(sum1, inputVector[j + 1], row0[j + 1]);
-+            }
-+            sum0 = vaddq_s32(sum0, sum1);
-+    #else
-             for (int j = 0; j < int(NumChunks); ++j)
-             {
-                 const vec_t in = inputVector[j];
-                 vec_add_dpbusd_32(sum0, in, row0[j]);
-             }
-+    #endif
-             output[0] = vec_hadd(sum0, biases[0]);
- 
-     #undef vec_setzero
-diff --git a/src/nnue/layers/affine_transform_sparse_input.h b/src/nnue/layers/affine_transform_sparse_input.h
-index 4551d85e..ea945da7 100644
---- a/src/nnue/layers/affine_transform_sparse_input.h
-+++ b/src/nnue/layers/affine_transform_sparse_input.h
-@@ -215,8 +215,9 @@ class AffineTransformSparseInput {
-     #elif defined(USE_NEON_DOTPROD)
-         using invec_t  = int8x16_t;
-         using outvec_t = int32x4_t;
--        #define vec_set_32(a) vreinterpretq_s8_u32(vdupq_n_u32(a))
--        #define vec_add_dpbusd_32 SIMD::dotprod_m128_add_dpbusd_epi32
-+        #define vec_add_32 vaddq_s32
-+        #define vec_set_32 vdupq_n_s32
-+        #define vec_add_dpbusd_32 SIMD::dotprod_m128_add_element_epi32
-     #elif defined(USE_NEON)
-         using invec_t  = int8x16_t;
-         using outvec_t = int32x4_t;
-@@ -239,6 +240,8 @@ class AffineTransformSparseInput {
-         #define vec_load_32(a) __lasx_xvldrepl_w(reinterpret_cast<const void*>(a), 0)
-     #elif defined(USE_LSX)
-         #define vec_load_32(a) __lsx_vldrepl_w(reinterpret_cast<const void*>(a), 0)
-+    #elif defined(USE_NEON_DOTPROD)
-+        #define vec_load_32(a) SIMD::dotprod_m128_load_32(a)
-     #else
-         #define vec_load_32(a) vec_set_32(load_as<i32>(a))
-     #endif
-@@ -247,11 +250,12 @@ class AffineTransformSparseInput {
-         // If we're using high-latency dot product instructions, split the accumulators
-         // into separate dependency chains and merge at the end
-         constexpr IndexType NumRegs =
--    #if (defined(USE_VNNI) && defined(USE_AVX512)) || defined(USE_NEON_DOTPROD)
--          // Most NEON impls have late forwarding of the vdotq accumulation,
--          // making the split unnecessary, but Apple silicon does not.
-+    #if defined(USE_VNNI) && defined(USE_AVX512)
-           3 * NumAccums;
--    #elif defined(USE_AVXVNNI)
-+    #elif defined(USE_AVXVNNI) || defined(USE_NEON_DOTPROD)
-+          // Most NEON impls have late forwarding of the vdotq accumulation, making the split
-+          // unnecessary, but Apple silicon does not. For three sets of accumulators there are
-+          // not enough registers.
-           2 * NumAccums;
-     #else
-           // We don't split on AVX2/SSSE3 because the dependency chain is the
-@@ -264,12 +268,9 @@ class AffineTransformSparseInput {
-         UNROLLED_FOR (IndexType k = 0; k < NumAccums; ++k)
-             acc[k] = biasvec[k];
- 
--    #if defined(USE_AVXVNNI)
-+    #if defined(USE_AVXVNNI) || defined(USE_NEON_DOTPROD)
-         UNROLLED_FOR (IndexType k = NumAccums; k < NumRegs; ++k)
-             acc[k] = vec_set_32(0);
--    #elif defined(USE_NEON_DOTPROD)
--        UNROLLED_FOR (IndexType k = NumAccums; k < NumRegs; ++k)
--            acc[k] = vdupq_n_s32(0);
-     #endif
- 
-         // convince GCC to not do weird pointer arithmetic in the following loops
-@@ -347,83 +348,34 @@ class AffineTransformSparseInput {
-             asm("" : "+r"(base_addr), "+r"(weights_base));  // opt barrier
-         #endif
- 
--        #if defined(USE_AVXVNNI)
-+        #if defined(USE_AVXVNNI) || defined(USE_NEON_DOTPROD)
-+            // The first column is added before the question whether there is a second one. GCC 13
-+            // keeps two copies of the sums otherwise and moves them in every round.
-             while (bits)
-             {
-                 const isize   i0   = pop_lsb(bits);
-                 const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
--                const auto    col0 = reinterpret_cast<const invec_t*>(
-+                auto          col0 = reinterpret_cast<const invec_t*>(
-                   &weights_base[i0 * OutputDimensions * ChunkSize]);
--
--                if (!bits)
--                {
--                    for (IndexType l = 0; l < NumAccums; ++l)
--                        vec_add_dpbusd_32(acc[l], in0, col0[l]);
--                    break;
--                }
--
--                const isize   i1   = pop_lsb(bits);
--                const invec_t in1  = vec_load_32(base_addr + i1 * sizeof(i32));
--                const auto    col1 = reinterpret_cast<const invec_t*>(
--                  &weights_base[i1 * OutputDimensions * ChunkSize]);
--
-+            #if defined(USE_NEON_DOTPROD) && defined(__GNUC__)
-+                // One address for each column, not one for each of its vectors
-+                asm("" : "+r"(col0));
-+            #endif
-                 UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
--                {
-                     vec_add_dpbusd_32(acc[l], in0, col0[l]);
--                    vec_add_dpbusd_32(acc[l + NumAccums], in1, col1[l]);
--                }
--            }
--        #elif defined(USE_NEON_DOTPROD)
--            while (bits)
--            {
--                const isize i0 = pop_lsb(bits);
--                if (!bits)
--                {
--                    const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
--                    const auto    col0 = reinterpret_cast<const invec_t*>(
--                      &weights_base[i0 * OutputDimensions * ChunkSize]);
--                    UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
--                        vec_add_dpbusd_32(acc[l], in0, col0[l]);
--                    break;
--                }
- 
--                const isize i1 = pop_lsb(bits);
-                 if (!bits)
--                {
--                    const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
--                    const invec_t in1  = vec_load_32(base_addr + i1 * sizeof(i32));
--                    const auto    col0 = reinterpret_cast<const invec_t*>(
--                      &weights_base[i0 * OutputDimensions * ChunkSize]);
--                    const auto col1 = reinterpret_cast<const invec_t*>(
--                      &weights_base[i1 * OutputDimensions * ChunkSize]);
--                    UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
--                    {
--                        vec_add_dpbusd_32(acc[l], in0, col0[l]);
--                        vec_add_dpbusd_32(acc[l + NumAccums], in1, col1[l]);
--                    }
-                     break;
--                }
- 
--                const isize   i2   = pop_lsb(bits);
--                const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
-+                const isize   i1   = pop_lsb(bits);
-                 const invec_t in1  = vec_load_32(base_addr + i1 * sizeof(i32));
--                const invec_t in2  = vec_load_32(base_addr + i2 * sizeof(i32));
--                auto          col0 = reinterpret_cast<const invec_t*>(
--                  &weights_base[i0 * OutputDimensions * ChunkSize]);
--                auto col1 = reinterpret_cast<const invec_t*>(
-+                auto          col1 = reinterpret_cast<const invec_t*>(
-                   &weights_base[i1 * OutputDimensions * ChunkSize]);
--                auto col2 = reinterpret_cast<const invec_t*>(
--                  &weights_base[i2 * OutputDimensions * ChunkSize]);
--            #if defined(__GNUC__)
--                // One address for each column, not one for each of its vectors
--                asm("" : "+r"(col0), "+r"(col1), "+r"(col2));
-+            #if defined(USE_NEON_DOTPROD) && defined(__GNUC__)
-+                asm("" : "+r"(col1));
-             #endif
-                 UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
--                {
--                    vec_add_dpbusd_32(acc[l], in0, col0[l]);
-                     vec_add_dpbusd_32(acc[l + NumAccums], in1, col1[l]);
--                    vec_add_dpbusd_32(acc[l + 2 * NumAccums], in2, col2[l]);
--                }
-             }
-         #else
-             while (bits)
-@@ -445,12 +397,9 @@ class AffineTransformSparseInput {
-         #endif
-         }
- 
--        #if defined(USE_AVXVNNI)
-+        #if defined(USE_AVXVNNI) || defined(USE_NEON_DOTPROD)
-         UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
-             acc[l] = vec_add_32(acc[l], acc[l + NumAccums]);
--        #elif defined(USE_NEON_DOTPROD)
--        UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
--            acc[l] = vaddq_s32(vaddq_s32(acc[l], acc[l + NumAccums]), acc[l + 2 * NumAccums]);
-         #endif
-     #endif
-         outvec_t* outptr = reinterpret_cast<outvec_t*>(output);
-diff --git a/src/nnue/layers/sqr_clipped_relu.h b/src/nnue/layers/sqr_clipped_relu.h
-index d7a0482a..4724bff0 100644
---- a/src/nnue/layers/sqr_clipped_relu.h
-+++ b/src/nnue/layers/sqr_clipped_relu.h
-@@ -199,10 +199,11 @@ class SqrClippedReLU {
-               vcombine_s16(vqmovn_s32(in[i * 4 + 2]), vqmovn_s32(in[i * 4 + 3]));
-             // Neon needs to shift by one more since the used simd instruction does
-             // `Saturating Doubling Multiply High` (doubling before shift by 16).
--            const int16x8_t r0 = vshrq_n_s16(vqdmulhq_s16(words0, words0), SimdShiftAmount + 1);
--            const int16x8_t r1 = vshrq_n_s16(vqdmulhq_s16(words1, words1), SimdShiftAmount + 1);
-+            const int16x8_t sqr0 = vqdmulhq_s16(words0, words0);
-+            const int16x8_t sqr1 = vqdmulhq_s16(words1, words1);
- 
--            out[i] = vcombine_s8(vqmovn_s16(r0), vqmovn_s16(r1));
-+            out[i] = vcombine_s8(vqshrn_n_s16(sqr0, SimdShiftAmount + 1),
-+                                 vqshrn_n_s16(sqr1, SimdShiftAmount + 1));
-         }
-         constexpr IndexType Start = NumChunks * 16;
- 
 diff --git a/src/nnue/nnue_accumulator.cpp b/src/nnue/nnue_accumulator.cpp
 index cf472195..6747d78d 100644
 --- a/src/nnue/nnue_accumulator.cpp
@@ -1018,161 +814,8 @@ index f661d922..04b343fe 100644
      }
  };
  
-diff --git a/src/nnue/nnue_feature_transformer.h b/src/nnue/nnue_feature_transformer.h
-index bac94b59..8896ecfc 100644
---- a/src/nnue/nnue_feature_transformer.h
-+++ b/src/nnue/nnue_feature_transformer.h
-@@ -234,6 +234,13 @@ class FeatureTransformer {
-         static_assert((HalfDimensions / 2) % OutputChunkSize == 0);
-         constexpr IndexType NumOutputChunks = HalfDimensions / 2 / OutputChunkSize;
- 
-+    #if (USE_NEON >= 8)
-+        constexpr IndexType Step = 8;  // vectors of outputs that are made at a time
-+    #else
-+        constexpr IndexType Step = 2;
-+    #endif
-+        static_assert(NumOutputChunks % Step == 0);
-+
-         [[maybe_unused]] const vec_t   Zero  = vec_zero();
-         [[maybe_unused]] const vec_t   FtMax = vec_set_16(FtMaxVal);
-         [[maybe_unused]] constexpr int shift = 7;
-@@ -287,8 +294,8 @@ class FeatureTransformer {
-                 // of them, which they multiply and add again for every vector
-                 asm("" : "+r"(in0), "+r"(in1), "+r"(out));
-     #endif
--                vec_t packed[2];
--                UNROLLED_FOR (IndexType k = 0; k < 2; ++k)
-+                vec_t packed[Step];
-+                UNROLLED_FOR (IndexType k = 0; k < Step; ++k)
-                 {
-                     static_assert(FtMaxVal == 255);
- 
-@@ -338,10 +345,14 @@ class FeatureTransformer {
-                     packed[k] = out[k] = result;
-                 }
- 
-+    #if (USE_NEON >= 8)
-+                cursor.record8(packed);
-+    #else
-                 cursor.record2(packed[0], packed[1]);
--                in0 += 4;
--                in1 += 4;
--                out += 2;
-+    #endif
-+                in0 += 2 * Step;
-+                in1 += 2 * Step;
-+                out += Step;
-             } while (out < end);
-         }
- 
-diff --git a/src/nnue/nnz_helper.h b/src/nnue/nnz_helper.h
-index b932b916..17c66470 100644
---- a/src/nnue/nnz_helper.h
-+++ b/src/nnue/nnz_helper.h
-@@ -180,29 +180,36 @@ struct NNZInfo {
-             out = info.bitset + perspective * Dimensions / 64;
-         }
- 
--        #if (defined(USE_SSSE3) || defined(USE_LSX) || defined(USE_LASX) || (USE_NEON >= 8))
-+        #if (USE_NEON >= 8)
-+        // Eight vectors at a time: a chunk is zero if the largest of its bytes is
-+        void record8(const SIMD::vec_t (&neurons)[8]) {
-+            alignas(16) static constexpr u8 Bits[16] = {1, 2, 4, 8, 16, 32, 64, 128,
-+                                                        1, 2, 4, 8, 16, 32, 64, 128};
-+
-+            const auto larger_ones = [&](int i) {
-+                return vpmaxq_u8(vreinterpretq_u8_s16(neurons[i]),
-+                                 vreinterpretq_u8_s16(neurons[i + 1]));
-+            };
-+            const auto bits_of = [&](int i) {
-+                const uint8x16_t largest = vpmaxq_u8(larger_ones(i), larger_ones(i + 2));
-+                return vandq_u8(vtstq_u8(largest, largest), vld1q_u8(Bits));
-+            };
-+
-+            uint8x16_t bits = vpaddq_u8(bits_of(0), bits_of(4));
-+            bits            = vpaddq_u8(bits, bits);
-+            bits            = vpaddq_u8(bits, bits);
-+            vst1q_lane_u32(reinterpret_cast<u32*>(out), vreinterpretq_u32_u8(bits), 0);
-+            out += 4;
-+        }
-+        #elif (defined(USE_SSSE3) || defined(USE_LSX) || defined(USE_LASX))
-         void record2(SIMD::vec_t neurons1, SIMD::vec_t neurons2) {
-             using namespace SIMD;
- 
--        #ifdef USE_NEON
--            alignas(16) static constexpr u16 Mask8[8] = {1, 16, 2, 32, 4, 64, 8, 128};
--
--            uint32x4_t n1 = vreinterpretq_u32_s16(neurons1);
--            uint32x4_t n2 = vreinterpretq_u32_s16(neurons2);
--
--            const uint32x4_t t1 = vtstq_u32(n1, n1);
--            const uint32x4_t t2 = vtstq_u32(n2, n2);
--
--            const uint16x8_t packed =
--              vtrn1q_u16(vreinterpretq_u16_u32(t1), vreinterpretq_u16_u32(t2));
--            const uint16x8_t bits = vandq_u16(packed, vld1q_u16(Mask8));
--
--            *out++ = vaddvq_u16(bits);
--        #elif defined(__wasm__)
-+            #if defined(__wasm__)
-             __m128i packed = _mm_packus_epi32(neurons1, neurons2);
-             packed         = _mm_packs_epi16(packed, packed);
-             *out++         = ~_mm_movemask_epi8(_mm_cmpeq_epi8(packed, _mm_setzero_si128()));
--        #else
-+            #else
-             auto m1 = vec_nnz(neurons1);
-             auto m2 = vec_nnz(neurons2);
- 
-@@ -218,7 +225,7 @@ struct NNZInfo {
-                 memcpy(out, &m2, bytes);
-                 out += bytes;
-             }
--        #endif
-+            #endif
-         }
-         #elif defined(VECTOR)
-         void record2(SIMD::vec_t, SIMD::vec_t) {}
-diff --git a/src/nnue/simd.h b/src/nnue/simd.h
-index a3ee8e4a..3716e11f 100644
---- a/src/nnue/simd.h
-+++ b/src/nnue/simd.h
-@@ -46,6 +46,7 @@
- 
- #endif
- 
-+#include "../memory.h"
- #include "../types.h"
- #include "nnue_common.h"
- 
-@@ -429,6 +430,26 @@ dotprod_m128_add_dpbusd_epi32(int32x4_t& acc, int8x16_t a, int8x16_t b) {
- 
-     acc = vdotq_s32(acc, a, b);
- }
-+
-+// Loads four bytes for a dot product with an element. Spreading them over the vector would keep one
-+// of the vector units busy as well, on most cores of ARM. Clang does it all the same if it knows
-+// what is loaded, and GCC inserts them into a vector of zeros.
-+[[maybe_unused]] static int8x16_t dotprod_m128_load_32(const u8* bytes) {
-+
-+    #ifdef __GNUC__
-+    int8x16_t in;
-+    asm("ldr %s0, %1" : "=w"(in) : "m"(*reinterpret_cast<const u8(*)[4]>(bytes)));
-+    return in;
-+    #else
-+    return vreinterpretq_s8_u32(vdupq_n_u32(load_as<u32>(bytes)));
-+    #endif
-+}
-+
-+[[maybe_unused]] static void
-+dotprod_m128_add_element_epi32(int32x4_t& acc, int8x16_t a, int8x16_t b) {
-+
-+    acc = vdotq_laneq_s32(acc, b, a, 0);
-+}
- #endif
- 
- #if defined(USE_NEON)
 diff --git a/src/position.cpp b/src/position.cpp
-index 6e9ef426..299c557e 100644
+index 6e9ef426..a1b758bf 100644
 --- a/src/position.cpp
 +++ b/src/position.cpp
 @@ -1591,11 +1591,11 @@ void Position::update_piece_threats(Piece               pc,
@@ -1208,45 +851,11 @@ index 6e9ef426..299c557e 100644
              {
                  const Square threatenedSq = lsb(discovered);
                  const Piece  threatenedPc = piece_on(threatenedSq);
-@@ -1671,17 +1674,18 @@ void Position::update_piece_threats(Piece               pc,
- 
- #endif
- 
--Key Position::prefetch_key(Move m) const {
-+std::pair<Key, Key> Position::prefetch_keys(Move m) const {
-     Square from     = m.from_sq();
-     Square to       = m.to_sq();
-     Piece  pc       = piece_on(from);
-     Piece  captured = piece_on(to);
--    Key    k        = st->key ^ Zobrist::side;
--
--    k ^= Zobrist::psq[captured][to] ^ Zobrist::psq[pc][to] ^ Zobrist::psq[pc][from];
-+    bool   pawn     = type_of(pc) == PAWN;
-+    Key    change   = Zobrist::psq[pc][to] ^ Zobrist::psq[pc][from];
-+    Key    k        = st->key ^ Zobrist::side ^ Zobrist::psq[captured][to] ^ change;
- 
-     // Captures and pawn moves set the counter back
--    return adjust_key50<true>(k, st->rule50 * !((type_of(pc) == PAWN) | bool(captured)));
-+    return {adjust_key50<true>(k, st->rule50 * !(pawn | bool(captured))),
-+            (pawn ? st->pawnKey : st->nonPawnKey[sideToMove]) ^ change};
- }
- 
- // Helper used to do/undo a castling move. This is a bit
 diff --git a/src/position.h b/src/position.h
-index 6590fa9e..70d71c90 100644
+index 6590fa9e..27942150 100644
 --- a/src/position.h
 +++ b/src/position.h
-@@ -159,7 +159,8 @@ class Position {
- 
-     // Accessing hash keys
-     Key key() const;
--    Key prefetch_key(Move m) const;
-+    // For prefetches: the hash key after a move, and that of the pawns or pieces that moved
-+    std::pair<Key, Key> prefetch_keys(Move m) const;
-     Key material_key() const;
-     int net_stack() const;
-     int net_block(Color perspective) const;
-@@ -463,8 +464,12 @@ inline bool Position::gives_check(Move m) const {
+@@ -463,8 +463,12 @@ inline bool Position::gives_check(Move m) const {
      assert(m.is_ok());
      assert(color_of(moved_piece(m)) == sideToMove);
  
@@ -1261,27 +870,10 @@ index 6590fa9e..70d71c90 100644
      return gives_special_check(m);
  }
 diff --git a/src/search.cpp b/src/search.cpp
-index 9b49da9e..23bbdb15 100644
+index 9b49da9e..271b271b 100644
 --- a/src/search.cpp
 +++ b/src/search.cpp
-@@ -805,10 +805,13 @@ void Search::Worker::search_aspiration_window(Stack* ss, usize multiPV, int sear
-     }
- }
- 
--// Fetches the hash entry of the position after a move. prefetch_key() does not model castling,
--// en passant or promotion exactly: for these rare moves the prefetch lands on an unused line.
-+// Fetches the hash entry of the position after a move and the one of its correction entries that
-+// a move without a capture changes. prefetch_keys() does not model castling, en passant or
-+// promotion exactly: for these rare moves the prefetches land on unused lines.
- sf_always_inline void Search::Worker::prefetch_entry(const Position& pos, const Move move) const {
--    prefetch(tt.get_cluster(pos.prefetch_key(move)));
-+    const auto [hashKey, placementKey] = pos.prefetch_keys(move);
-+    prefetch(tt.get_cluster(hashKey));
-+    prefetch(&sharedHistory.correction_entry(placementKey));
- }
- 
- void Search::Worker::do_move(
-@@ -1334,9 +1337,9 @@ moves_loop:  // When in check, search starts here
+@@ -1334,9 +1334,9 @@ moves_loop:  // When in check, search starts here
              (ss + 1)->pv = nullptr;
  
          extension              = 0;
@@ -1293,17 +885,3 @@ index 9b49da9e..23bbdb15 100644
  
          // Calculate new depth for this move
          newDepth = depth - 1;
-@@ -1533,6 +1536,13 @@ moves_loop:  // When in check, search starts here
- 
-         const auto& pawnHist = sharedHistory.pawn_entry(pos)[movedPiece][move.to_sq()];
- 
-+#if defined(USE_NEON)
-+        // The hash entry of the next move is fetched while this one is searched. That helps cores
-+        // of their own, and costs a little where two threads share one.
-+        if (const Move next = mp.peek())
-+            prefetch_entry(pos, next);
-+#endif
-+
-         // Step 17. Make the move
-         do_move(pos, move, givesCheck, capture, *ss);
- 

@@ -1,0 +1,135 @@
+diff --git a/src/attacks.cpp b/src/attacks.cpp
+index e5042146..d475f7e2 100644
+--- a/src/attacks.cpp
++++ b/src/attacks.cpp
+@@ -73,12 +73,4 @@ alignas(64) extern constexpr SquarePairBB BetweenBB = []() {
+     return t;
+ }();
+ 
+-alignas(64) extern constexpr SquarePairBB inverse_RayPassBB = []() {
+-    SquarePairBB t{};
+-    for (Square s1 = SQ_A1; s1 <= SQ_H8; ++s1)
+-        for (Square s2 = SQ_A1; s2 <= SQ_H8; ++s2)
+-            t[s2][s1] = LineBB[s1][s2] & (s2 > s1 ? ~Bitboard(0) << (s1 + 1) : square_bb(s1) - 1);
+-    return t;
+-}();
+-
+ }  // namespace Stockfish::Attacks
+diff --git a/src/attacks.h b/src/attacks.h
+index 1b712527..1f0ec0b2 100644
+--- a/src/attacks.h
++++ b/src/attacks.h
+@@ -134,7 +134,6 @@ using SquarePairBB = std::array<SquareBB, SQUARE_NB>;
+ 
+ extern const SquarePairBB LineBB;
+ extern const SquarePairBB BetweenBB;
+-extern const SquarePairBB inverse_RayPassBB;
+ 
+ // horizontal/vertical/diagonal line passing through s1 and s2
+ inline Bitboard line_bb(Square s1, Square s2) {
+@@ -149,12 +148,6 @@ inline Bitboard between_bb(Square s1, Square s2) {
+     return BetweenBB[s1][s2];
+ }
+ 
+-// ray going from s1 to s2 and past, excluding s1
+-inline Bitboard ray_pass_bb(Square s1, Square s2) {
+-    assert(is_ok(s1) && is_ok(s2));
+-    return inverse_RayPassBB[s2][s1];
+-}
+-
+ // diagonal / antidiagonal passing through s, excluding s
+ inline Bitboard diag_mask_bb(Square s) {
+     assert(is_ok(s));
+@@ -166,6 +159,21 @@ inline Bitboard antidiag_mask_bb(Square s) {
+     return DualMagics[s].maskAntidiag;
+ }
+ 
++// The rank, file or diagonal through s on which "to" lies, excluding s, for squares on
++// one line only. Made from what the attacks of s need too, instead of from one more table.
++inline Bitboard line_through_bb(Square s, Square to) {
++    assert(is_ok(s) && is_ok(to) && s != to);
++    const DualMagic& m    = DualMagics[s];
++    Bitboard         line = rank_bb(s) ^ s;
++    if (m.maskFile & to)
++        line = m.maskFile;
++    if (m.maskDiag & to)
++        line = m.maskDiag;
++    if (m.maskAntidiag & to)
++        line = m.maskAntidiag;
++    return line;
++}
++
+ // Returns the bitboard of target square for the given step
+ // from the given square. If the step is off the board, returns empty bitboard.
+ constexpr Bitboard safe_destination(Square s, int step) {
+diff --git a/src/position.cpp b/src/position.cpp
+index 6e9ef426..a1b758bf 100644
+--- a/src/position.cpp
++++ b/src/position.cpp
+@@ -1591,11 +1591,11 @@ void Position::update_piece_threats(Piece               pc,
+     const Bitboard  sliders = (pieces(BISHOP, QUEEN) & bAttacks) | (pieces(ROOK, QUEEN) & rAttacks);
+ 
+     auto process_sliders = [&](bool addDirectAttacks) {
+-        const Bitboard noRaysContainingBB = [&] {
++        const Bitboard otherEnd = [&] {
+             if constexpr (std::is_same_v<NoRaysContaining, std::nullptr_t>)
+-                return -1;
++                return Bitboard(0);
+             else
+-                return s | noRaysContaining;
++                return square_bb(noRaysContaining);
+         }();
+ 
+         Bitboard b = sliders;
+@@ -1604,11 +1604,14 @@ void Position::update_piece_threats(Piece               pc,
+             Square sliderSq = pop_lsb(b);
+             Piece  slider   = piece_on(sliderSq);
+ 
+-            const Bitboard ray        = ray_pass_bb(sliderSq, s);
+-            const Bitboard discovered = ray & sliderAttacks & occupiedNoK;
++            // On their line, the first pieces seen from s are the slider and what it attacks
++            // through s. Along the line of the move itself nothing changes: its way is empty,
++            // so its other end is never the square of the slider or one behind it.
++            const Bitboard line       = line_through_bb(s, sliderSq);
++            const Bitboard discovered = (line & sliderAttacks & occupiedNoK) ^ sliderSq;
+ 
+             assert(!more_than_one(discovered));
+-            if (discovered && (ray & noRaysContainingBB) != noRaysContainingBB)
++            if (discovered && !(line & otherEnd))
+             {
+                 const Square threatenedSq = lsb(discovered);
+                 const Piece  threatenedPc = piece_on(threatenedSq);
+diff --git a/src/position.h b/src/position.h
+index 6590fa9e..27942150 100644
+--- a/src/position.h
++++ b/src/position.h
+@@ -463,8 +463,12 @@ inline bool Position::gives_check(Move m) const {
+     assert(m.is_ok());
+     assert(color_of(moved_piece(m)) == sideToMove);
+ 
++    // An int, looked up ahead of the tests: a register for the piece is short in search(), and
++    // compilers write the byte to the stack and read it back as a word, which has to wait.
++    const int pt = type_of(moved_piece(m));
++
+     if (m.type_of() == NORMAL && !(blockers_for_king(~sideToMove) & m.from_sq()))
+-        return check_squares(type_of(moved_piece(m))) & m.to_sq();
++        return check_squares(PieceType(pt)) & m.to_sq();
+ 
+     return gives_special_check(m);
+ }
+diff --git a/src/search.cpp b/src/search.cpp
+index 9b49da9e..271b271b 100644
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -1334,9 +1334,9 @@ moves_loop:  // When in check, search starts here
+             (ss + 1)->pv = nullptr;
+ 
+         extension              = 0;
+-        const bool  capture    = pos.capture_stage(move);
+-        const bool  givesCheck = pos.gives_check(move);
+         const Piece movedPiece = pos.moved_piece(move);
++        const bool  givesCheck = pos.gives_check(move);
++        const bool  capture    = pos.capture_stage(move);
+ 
+         // Calculate new depth for this move
+         newDepth = depth - 1;
