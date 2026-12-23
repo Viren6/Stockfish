@@ -62,7 +62,6 @@ namespace {
 // Weights of the order of quiet moves, used by both versions of the scoring below
 constexpr int LesserWeight       = 20;  // times the piece: attacked by a lesser piece
 constexpr int CheckBonus         = 16384;
-constexpr int RookCheckBonus     = 6000;
 constexpr int LosingCheckPenalty = 30000;
 
 constexpr int GoodQuietThreshold = -14000;
@@ -173,9 +172,6 @@ alignas(64) constexpr auto RowStart = by_piece([](int pt) { return SQUARE_NB * p
 template<int Weight>
 alignas(64) constexpr auto PieceWeight = by_piece([](int pt) {
     return pt <= QUEEN ? Weight * PieceValue[pt] : 0;
-});
-alignas(64) constexpr auto CheckScore  = by_piece([](int pt) {
-    return CheckBonus + (pt == ROOK) * RookCheckBonus;
 });
 alignas(64) constexpr auto CheckBit    = by_piece([](int pt) {
     return pt >= PAWN && pt <= QUEEN ? mask_bit(pt) : 0;
@@ -401,8 +397,7 @@ sf_never_inline void MovePicker::generate_quiets() {
                 const int k = lsb(b);
                 good |= u32(pos.see_ge(moves[i + k], -75)) << k;
             }
-            value = _mm512_mask_add_epi32(value, u16(good), value,
-                                          _mm512_permutexvar_epi32(pc, table(CheckScore)));
+            value = _mm512_mask_add_epi32(value, u16(good), value, _mm512_set1_epi32(CheckBonus));
             value = _mm512_mask_sub_epi32(value, u16(giving & ~good), value,
                                           _mm512_set1_epi32(LosingCheckPenalty));
         }
@@ -452,9 +447,8 @@ sf_never_inline void MovePicker::generate_quiets() {
     };
 
     // Bonus for a check, penalty if it loses material
-    const auto check = [&](PieceType pt, Move m) {
-        return pos.see_ge(m, -75) ? CheckBonus + (pt == ROOK) * RookCheckBonus
-                                  : -LosingCheckPenalty;
+    const auto check = [&](Move m) {
+        return pos.see_ge(m, -75) ? CheckBonus : -LosingCheckPenalty;
     };
 
     // Number of the targets below a square
@@ -494,7 +488,7 @@ sf_never_inline void MovePicker::generate_quiets() {
         for (Bitboard b = targets & checks; b;)
         {
             const Square to    = pop_lsb(b);
-            const int    value = check(PAWN, Move(Square(to - step), to));
+            const int    value = check(Move(Square(to - step), to));
 
             int& key = keys[first + below(targets, to)];
             key += KeyScale * value;
@@ -568,7 +562,7 @@ sf_never_inline void MovePicker::generate_quiets() {
             {
                 const Square to  = pop_lsb(b);
                 int&         key = keys[first + below(targets, to)];
-                key += KeyScale * check(pt, Move(from, to));
+                key += KeyScale * check(Move(from, to));
                 best = std::max(best, key);
             }
         } while (free | tied);
