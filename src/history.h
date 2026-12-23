@@ -219,6 +219,8 @@ struct SharedHistories {
         return correctionHistory[pos.pawn_key() & sizeMinus1];
     }
 
+    const auto& correction_entry(Key key) const { return correctionHistory[key & sizeMinus1]; }
+
     template<Color c>
     auto& nonpawn_correction_entry(const Position& pos) {
         return correctionHistory[pos.non_pawn_key(c) & sizeMinus1];
