@@ -127,42 +127,60 @@ struct NNZInfo {
         return positions;
     }();
 
-    // Writes the indices of the nonzero blocks, one byte each, and fills up the last group of four
-    // with a block of zeros. Up to eight bytes behind the end of the list are overwritten.
-    // Returns the end of the list.
-    sf_always_inline u8* write_indices(u8* list) const {
-        u64 base = 0;
-        ROLLED_FOR (usize i = 0; i < sizeof(bitset); ++i)
-        {
-            const u64 bits = bitset[i];
-            _mm_storel_epi64(reinterpret_cast<__m128i*>(list),
-                             _mm_cvtsi64_si128(i64(BitPositions[bits] + base)));
-            list += popcount(bits);
-            base += 0x0808080808080808ULL;
-        }
-
-        // If there is no block of zeros, the last group is full
-        u64 empty = 0;
-        for (usize i = 0; i < sizeof(bitset); i += 8)
-            if (const u64 zeros = ~load_as<u64>(bitset + i))
-            {
-                empty = 8 * i + u64(lsb(zeros));
-                break;
-            }
-        _mm_storel_epi64(reinterpret_cast<__m128i*>(list),
-                         _mm_cvtsi64_si128(i64(empty * 0x0101010101010101ULL)));
-        return list;
-    }
+    // The indices of the nonzero blocks, one byte each. The last group of four is filled up with a
+    // block of zeros, and up to eight bytes behind the end of the list are overwritten.
+    u8  blocks[Dimensions / 4 + 8];
+    u8* blocksEnd;
     #endif
 
     struct NNZCursor {
         u8* out;
 
+    #if defined(USE_SUMS_OF_FOUR)
+        NNZInfo& info;
+        u8*      list;
+        u64      base = 0;
+
+        // Always from the first output to the last
+        NNZCursor(NNZInfo& info_, bool) :
+            out(info_.bitset),
+            info(info_),
+            list(info_.blocks) {}
+
+        ~NNZCursor() {
+            // If there is no block of zeros, the last group is full
+            u64 empty = 0;
+            for (usize i = 0; i < sizeof(bitset); i += 8)
+                if (const u64 zeros = ~load_as<u64>(info.bitset + i))
+                {
+                    empty = 8 * i + u64(lsb(zeros));
+                    break;
+                }
+            const u64 fill = empty * 0x0101010101010101ULL;
+            std::memcpy(list, &fill, sizeof(fill));
+            info.blocksEnd = list;
+        }
+
+        void record2(SIMD::vec_t neurons1, SIMD::vec_t neurons2) {
+            using namespace SIMD;
+
+            for (const auto neurons : {neurons1, neurons2})
+            {
+                const unsigned bits      = vec_nnz(neurons);
+                const u64      positions = BitPositions[bits] + base;
+
+                *out++ = u8(bits);
+                std::memcpy(list, &positions, sizeof(positions));
+                list += popcount(bits);
+                base += 0x0808080808080808ULL;
+            }
+        }
+    #else
         NNZCursor(NNZInfo& info, bool perspective) {
             out = info.bitset + perspective * Dimensions / 64;
         }
 
-    #if (defined(USE_SSSE3) || defined(USE_LSX) || defined(USE_LASX) || (USE_NEON >= 8))
+        #if (defined(USE_SSSE3) || defined(USE_LSX) || defined(USE_LASX) || (USE_NEON >= 8))
         void record2(SIMD::vec_t neurons1, SIMD::vec_t neurons2) {
             using namespace SIMD;
 
@@ -202,8 +220,9 @@ struct NNZInfo {
             }
         #endif
         }
-    #elif defined(VECTOR)
+        #elif defined(VECTOR)
         void record2(SIMD::vec_t, SIMD::vec_t) {}
+        #endif
     #endif
     };
 
