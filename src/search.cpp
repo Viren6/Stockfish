@@ -732,10 +732,9 @@ bool Search::Worker::iterative_deepening() {
 void Search::Worker::search_aspiration_window(Stack* ss, usize multiPV, int searchAgainCounter) {
     // Reset aspiration window starting size
     const Value average = rootMoves[pvIdx].averageScore;
-    int         delta =
-      5 + (rootDepth < 15) + threadIdx % 8 + std::abs(rootMoves[pvIdx].meanSquaredScore) / 11172;
-    Value alpha = std::max(average - delta, -VALUE_INFINITE);
-    Value beta  = std::min(average + delta, VALUE_INFINITE);
+    int         delta   = 5 + threadIdx % 8 + std::abs(rootMoves[pvIdx].meanSquaredScore) / 11172;
+    Value       alpha   = std::max(average - delta, -VALUE_INFINITE);
+    Value       beta    = std::min(average + delta, VALUE_INFINITE);
 
     // Start with a small aspiration window and, in the case of a fail
     // high/low, enlarge the window progressively.
