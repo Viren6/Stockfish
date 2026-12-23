@@ -1158,8 +1158,9 @@ Value Search::Worker::search(
 
     // Step 9. Futility pruning: child node
     // The depth condition is important for mate finding. It should NOT be tuned.
-    // Weigh the correction history a fifth less here, both in the evaluation and in the margin
-    if (Value futilityEval = eval - (eval == ss->staticEval ? divide<655360>(correctionValue) : 0);
+    // Weigh the correction history a fifth less here, both in the margin and in the evaluation
+    // (that is any value but the one of the hash table)
+    if (Value futilityEval = eval - (eval == ttData.value ? 0 : divide<655360>(correctionValue));
         !ss->ttPv && depth < (seekMate ? 6 : 19) && futilityEval >= beta
         && (!ttData.move || ttCapture) && !is_loss(beta) && !is_win(futilityEval) && !excludedMove)
     {
