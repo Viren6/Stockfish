@@ -1448,6 +1448,9 @@ moves_loop:  // When in check, search starts here
               divide<8>(std::clamp(divide<1024>(histScore), -singularMargin, singularMargin)
                         * std::clamp(18 - depth, 0, 8));
 
+            // The margin follows the depth of the hash entry more than that of the node
+            singularMargin = singularMargin * (depth + 2 * ttData.depth) / (3 * depth);
+
             Value singularBeta  = ttData.value - singularMargin;
             Depth singularDepth = (newDepth - 1) / 2;
 
