@@ -54,8 +54,7 @@ class MovePicker {
                const LowPlyHistory*,
                const CapturePieceToHistory*,
                const SharedHistories*,
-               const Search::Stack*,
-               Square = SQ_NONE);
+               const Search::Stack*);
     MovePicker(const Position&, Move, int, const CapturePieceToHistory*);
     Move next_move();
     void skip_quiet_moves(bool skip);
@@ -94,7 +93,6 @@ class MovePicker {
     Stages                       first_stage;
     int                          threshold;
     Depth                        depth      = 0;
-    Square                       prevSq     = SQ_NONE;
     bool                         skipQuiets = false;
 
     // The list of moves is not sorted. Every move has a key, and the next one is looked for in

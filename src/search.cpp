@@ -1307,7 +1307,7 @@ moves_loop:  // When in check, search starts here
         return probCutBeta;
 
     MovePicker mp(pos, ttData.move, depth, &mainHistory, &lowPlyHistory, &captureHistory,
-                  &sharedHistory, ss, prevSq);
+                  &sharedHistory, ss);
 
     value = bestValue;
 

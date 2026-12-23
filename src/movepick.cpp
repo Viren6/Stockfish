@@ -61,7 +61,6 @@ namespace {
 
 // Weights of the order of quiet moves, used by both versions of the scoring below
 constexpr int LesserWeight       = 20;  // times the piece: attacked by a lesser piece
-constexpr int PrevWeight         = 20;  // times the piece: attacked by the piece just moved
 constexpr int CheckBonus         = 16384;
 constexpr int RookCheckBonus     = 6000;
 constexpr int LosingCheckPenalty = 30000;
@@ -217,8 +216,7 @@ MovePicker::MovePicker(const Position&              p,
                        const LowPlyHistory*         lph,
                        const CapturePieceToHistory* cph,
                        const SharedHistories*       sh,
-                       const Search::Stack*         stack,
-                       Square                       prev) :
+                       const Search::Stack*         stack) :
     pos(p),
     mainHistory(mh),
     lowPlyHistory(lph),
@@ -226,8 +224,7 @@ MovePicker::MovePicker(const Position&              p,
     sharedHistory(sh),
     ss(stack),
     ttMove(ttm),
-    depth(d),
-    prevSq(prev) {
+    depth(d) {
 
     first_stage = pos.checkers() ? EVASION : depth > 0 ? GOOD_CAPTURE : QSEARCH;
 
@@ -334,13 +331,7 @@ sf_never_inline void MovePicker::generate_and_score() {
 // Generates all quiet moves and scores them, 16 at a time
 sf_never_inline void MovePicker::generate_quiets() {
 
-    const Color    us   = pos.side_to_move();
-    const Bitboard ours = pos.pieces(us);
-
-    Bitboard attackedByPrev = 0;
-    if (prevSq != SQ_NONE && (pos.pieces(~us) & prevSq))
-        attackedByPrev =
-          ours & Attacks::piece_attacks_bb(pos.piece_on(prevSq), prevSq, pos.pieces());
+    const Color us = pos.side_to_move();
 
     // The six [piece][to] tables are summed up row by row for every type of piece there is.
     // This touches each cache line once and lets the CPU load all of them at the same time.
@@ -358,14 +349,7 @@ sf_never_inline void MovePicker::generate_quiets() {
     const __m512i board    = _mm512_loadu_si512(pos.piece_array().data());
     const __m512i threats  = masks_by_square(_mm512_loadu_si512(pos.all_threats()));
     const __m512i slots    = _mm512_loadu_si512(QuietSums::Slots.data());
-
-    // One more set has its place beside the check squares of pawn to queen
-    constexpr int PrevBit = 1 << 0;
-
-    __m512i sets = _mm512_loadu_si512(pos.all_check_squares());
-    sets         = _mm512_mask_set1_epi64(sets, 1 << 7, attackedByPrev);
-
-    const __m512i checks = masks_by_square(sets);
+    const __m512i checks   = masks_by_square(_mm512_loadu_si512(pos.all_check_squares()));
 
     const __m512i lanes = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(AllSquares));
     const __m512i noKey = _mm512_set1_epi32(NoKey);
@@ -381,15 +365,11 @@ sf_never_inline void MovePicker::generate_quiets() {
         const auto byte = [](__m512i index, __m512i bytes) {
             return _mm512_maskz_permutexvar_epi8(0x1111111111111111, index, bytes);
         };
-        const auto bits = [](__m512i v, int mask) {
-            return u16(_mm512_test_epi32_mask(v, _mm512_set1_epi32(mask)));
-        };
 
         const __m512i from        = _mm512_srli_epi32(m, Move::FromSqShift);
         const __m512i pc          = byte(from, board);
         const __m512i threatsTo   = byte(m, threats);
         const __m512i threatsFrom = byte(from, threats);
-        const __m512i setsFrom    = byte(from, checks);
 
         const __m512i cell =
           _mm512_ternarylogic_epi32(_mm512_permutexvar_epi32(pc, table(RowStart)),
@@ -427,10 +407,6 @@ sf_never_inline void MovePicker::generate_quiets() {
                                           _mm512_set1_epi32(LosingCheckPenalty));
         }
 
-        // bonus for moving a piece that stands badly
-        value = _mm512_mask_add_epi32(value, bits(setsFrom, PrevBit), value,
-                                      _mm512_permutexvar_epi32(pc, table(PieceWeight<PrevWeight>)));
-
         const __m512i number = _mm512_add_epi32(lanes, _mm512_set1_epi32(i));
         const __m512i key =
           _mm512_mask_sub_epi32(noKey, valid, _mm512_slli_epi32(value, KeyShift), number);
@@ -450,7 +426,6 @@ sf_never_inline void MovePicker::generate_quiets() {
 
     const Color     us       = pos.side_to_move();
     const Square    ksq      = pos.square<KING>(us);
-    const Bitboard  ours     = pos.pieces(us);
     const Bitboard  occupied = pos.pieces();
     const Bitboard  pinned   = pos.blockers_for_king(us);
     const Bitboard* threats  = pos.all_threats();
@@ -464,12 +439,6 @@ sf_never_inline void MovePicker::generate_quiets() {
     threatByLesser[QUEEN] = threats[ROOK] | threatByLesser[ROOK];
     threatByLesser[KING]  = 0;
 
-    // Our pieces that the piece that has just moved attacks
-    Bitboard attackedByPrev = 0;
-
-    if (prevSq != SQ_NONE && (pos.pieces(~us) & prevSq))
-        attackedByPrev = ours & Attacks::piece_attacks_bb(pos.piece_on(prevSq), prevSq, occupied);
-
     // The first cells of our pieces
     const Piece     none = make_piece(us, NO_PIECE_TYPE);
     const QuietSums sums{
@@ -477,10 +446,9 @@ sf_never_inline void MovePicker::generate_quiets() {
       &continuation_history(2)[none][SQ_A1],        &continuation_history(3)[none][SQ_A1],
       &continuation_history(4)[none][SQ_A1],        &continuation_history(6)[none][SQ_A1]};
 
-    // Bonus for a piece that is attacked by a lesser one or by the last move
+    // Bonus for a piece that is attacked by a lesser one
     const auto standing = [&](PieceType pt, Square from) {
-        return ScaledPieceValue<LesserWeight>[pt] * bool(threatByLesser[pt] & from)
-             + ScaledPieceValue<PrevWeight>[pt] * bool(attackedByPrev & from);
+        return ScaledPieceValue<LesserWeight>[pt] * bool(threatByLesser[pt] & from);
     };
 
     // Bonus for a check, penalty if it loses material
@@ -501,7 +469,6 @@ sf_never_inline void MovePicker::generate_quiets() {
     const auto     push     = [&](Bitboard b) { return us == WHITE ? b << 8 : b >> 8; };
     const int      up       = pawn_push(us);
     const Bitboard pawns    = pos.pieces(us, PAWN) & (~pinned | file_bb(ksq));
-    const Bitboard special  = pawns & attackedByPrev;
     const Bitboard checks   = pos.check_squares(PAWN);
     const Bitboard lastRank = us == WHITE ? Rank8BB : Rank1BB;
     const Bitboard single   = push(pawns) & ~occupied;
@@ -510,7 +477,6 @@ sf_never_inline void MovePicker::generate_quiets() {
     for (int step = up; step != 3 * up; step += up)
     {
         const Bitboard targets = step == up ? single & ~lastRank : twice;
-        const Bitboard some    = step == up ? push(special) : push(push(special));
         const int      first   = int(n);
 
         // A pawn move is 64 * (to - step) + to
@@ -525,14 +491,10 @@ sf_never_inline void MovePicker::generate_quiets() {
             best     = std::max(best, keys[n]);
         }
 
-        for (Bitboard b = targets & (some | checks); b;)
+        for (Bitboard b = targets & checks; b;)
         {
-            const Square to   = pop_lsb(b);
-            const Square from = Square(to - step);
-
-            int value = standing(PAWN, from);
-            if (checks & to)
-                value += check(PAWN, Move(from, to));
+            const Square to    = pop_lsb(b);
+            const int    value = check(PAWN, Move(Square(to - step), to));
 
             int& key = keys[first + below(targets, to)];
             key += KeyScale * value;
