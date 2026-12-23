@@ -1533,8 +1533,6 @@ moves_loop:  // When in check, search starts here
 
         u64 nodeCount = rootNode ? u64(nodes) : 0;
 
-        const auto& pawnHist = sharedHistory.pawn_entry(pos)[movedPiece][move.to_sq()];
-
 #if defined(USE_NEON)
         // The hash entry of the next move is fetched while this one is searched. That helps cores
         // of their own, and costs a little where two threads share one.
@@ -1598,9 +1596,6 @@ moves_loop:  // When in check, search starts here
 
                 if (!is_decisive(alpha))
                     r += 3 * std::clamp(alpha - eval, -64, 96);
-
-                // Decrease reduction for quiet moves that did well with this pawn structure
-                r -= divide<1024>(110 * (pawnHist - 750));
             }
 
             // Decrease/increase reduction for moves with a good/bad history
