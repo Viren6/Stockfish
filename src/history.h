@@ -220,8 +220,6 @@ struct SharedHistories {
         return correctionHistory[pos.pawn_key() & sizeMinus1];
     }
 
-    const auto& correction_entry(Key key) const { return correctionHistory[key & sizeMinus1]; }
-
     auto& minor_piece_correction_entry(const Position& pos) {
         return correctionHistory[pos.minor_piece_key() & sizeMinus1];
     }

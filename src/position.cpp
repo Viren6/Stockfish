@@ -1689,18 +1689,17 @@ void Position::update_piece_threats(Piece               pc,
 
 #endif
 
-std::pair<Key, Key> Position::prefetch_keys(Move m) const {
+Key Position::prefetch_key(Move m) const {
     Square from     = m.from_sq();
     Square to       = m.to_sq();
     Piece  pc       = piece_on(from);
     Piece  captured = piece_on(to);
-    bool   pawn     = type_of(pc) == PAWN;
-    Key    change   = Zobrist::psq[pc][to] ^ Zobrist::psq[pc][from];
-    Key    k        = st->key ^ Zobrist::side ^ Zobrist::psq[captured][to] ^ change;
+    Key    k        = st->key ^ Zobrist::side;
+
+    k ^= Zobrist::psq[captured][to] ^ Zobrist::psq[pc][to] ^ Zobrist::psq[pc][from];
 
     // Captures and pawn moves set the counter back
-    return {adjust_key50<true>(k, st->rule50 * !(pawn | bool(captured))),
-            (pawn ? st->pawnKey : st->nonPawnKey[sideToMove]) ^ change};
+    return adjust_key50<true>(k, st->rule50 * !((type_of(pc) == PAWN) | bool(captured)));
 }
 
 // Helper used to do/undo a castling move. This is a bit

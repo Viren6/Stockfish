@@ -162,11 +162,10 @@ class Position {
 
     // Accessing hash keys
     Key key() const;
-    // For prefetches: the hash key after a move, and that of the pawns or pieces that moved
-    std::pair<Key, Key> prefetch_keys(Move m) const;
-    Key                 material_key() const;
-    int                 net_stack() const;
-    int                 net_block(Color perspective) const;
+    Key prefetch_key(Move m) const;
+    Key material_key() const;
+    int net_stack() const;
+    int net_block(Color perspective) const;
 
     const std::array<u8, COLOR_NB>& net_blocks() const;
     Key                             pawn_key() const;

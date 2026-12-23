@@ -793,13 +793,10 @@ void Search::Worker::search_aspiration_window(Stack* ss, usize multiPV, int sear
     }
 }
 
-// Fetches the hash entry of the position after a move and the one of its correction entries that
-// a move without a capture changes. prefetch_keys() does not model castling, en passant or
-// promotion exactly: for these rare moves the prefetches land on unused lines.
+// Fetches the hash entry of the position after a move. prefetch_key() does not model castling,
+// en passant or promotion exactly: for these rare moves the prefetch lands on an unused line.
 sf_always_inline void Search::Worker::prefetch_entry(const Position& pos, const Move move) const {
-    const auto [hashKey, placementKey] = pos.prefetch_keys(move);
-    prefetch(tt.get_cluster(hashKey));
-    prefetch(&sharedHistory.correction_entry(placementKey));
+    prefetch(tt.get_cluster(pos.prefetch_key(move)));
 }
 
 void Search::Worker::do_move(
