@@ -106,6 +106,8 @@ constexpr auto init_threat_luts() {
 
 constexpr ThreatLUTs threat_luts = init_threat_luts();
 
+#if defined(USE_AVX512ICL)
+
 // Index of a feature for a given king position and another piece on some square
 sf_always_inline IndexType FullThreats::make_index(
   Color perspective, Piece attacker, Square from, Square to, Piece attacked, Square ksq) {
@@ -174,8 +176,6 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos, 
 }
 
 // Get a list of indices for recently changed features
-
-#if defined(USE_AVX512ICL)
 
 // The AVX-512 version works the indices out instead of reading them from the (64 KB) tables,
 // which the rows of weights push out of the caches between two updates. The index of a target
@@ -482,6 +482,14 @@ u32 view_of(Color perspective, Square ksq) {
          | (8 * perspective << DirtyThreat::ThreatenedPcOffset);
 }
 
+// Four times the number of the feature, with bit 1 set if there is no such feature
+u32 row_number(u32 threat) {
+    static_assert(DirtyThreat::ThreatenedSqOffset == 0 && DirtyThreat::PcSqOffset == 6
+                  && DirtyThreat::PcOffset == 12 && DirtyThreat::ThreatenedPcOffset == 16);
+
+    return row_tables.squares[threat & 0x7fff] + row_tables.pieces[u8(threat >> 12)];
+}
+
 // No branches but the loop itself: what is listed where is a surprise
 template<int N>
 sf_always_inline void list_changed_rows_impl(const u32 (&views)[N],
@@ -489,9 +497,6 @@ sf_always_inline void list_changed_rows_impl(const u32 (&views)[N],
                                              const ThreatWeightType* weights,
                                              RowLists* const (&lists)[N],
                                              bool takeBack) {
-    static_assert(DirtyThreat::ThreatenedSqOffset == 0 && DirtyThreat::PcSqOffset == 6
-                  && DirtyThreat::PcOffset == 12 && DirtyThreat::ThreatenedPcOffset == 16);
-
     const i8 **removed[N], **added[N];
     for (int i = 0; i < N; ++i)
         removed[i] = lists[i]->removed, added[i] = lists[i]->added;
@@ -503,13 +508,12 @@ sf_always_inline void list_changed_rows_impl(const u32 (&views)[N],
 
         UNROLLED_FOR (int i = 0; i < N; ++i)
         {
-            const u32 view  = raw ^ views[i];
-            const u32 index = row_tables.squares[view & 0x7fff] + row_tables.pieces[u8(view >> 12)];
+            const u32 number = row_number(raw ^ views[i]);
 
-            const i8* row = RowLists::row(weights, index / 4);
+            const i8* row = RowLists::row(weights, number / 4);
             prefetch<PrefetchRw::READ, PrefetchLoc::LOW>(row);
 
-            const usize valid = ~index >> 1 & 1;
+            const usize valid = ~number >> 1 & 1;
             removed[i][-1]    = row;
             *added[i]         = row;
             added[i] += valid & add;
@@ -522,6 +526,54 @@ sf_always_inline void list_changed_rows_impl(const u32 (&views)[N],
 }
 
 }  // namespace
+
+void FullThreats::list_active_rows(Color                   perspective,
+                                   const Position&         pos,
+                                   const ThreatWeightType* weights,
+                                   RowLists&               lists) {
+    const u32      view     = view_of(perspective, pos.square<KING>(perspective));
+    const Bitboard occupied = pos.pieces();
+    const i8**     added    = lists.added;
+
+    const auto list = [&](Square from, Square to) {
+        const DirtyThreat threat(pos.piece_on(from), pos.piece_on(to), from, to, false);
+        const u32         number = row_number(threat.raw() ^ view);
+
+        *added = RowLists::row(weights, number / 4);
+        added += ~number >> 1 & 1;
+    };
+
+    const auto list_pawns = [&](Color c, Direction direction) {
+        Bitboard attacks = shift(pos.pieces(c, PAWN), direction) & pos.pieces(KNIGHT, ROOK);
+        while (attacks)
+        {
+            const Square to = pop_lsb(attacks);
+            list(to - direction, to);
+        }
+    };
+
+    list_pawns(WHITE, NORTH_EAST);
+    list_pawns(WHITE, NORTH_WEST);
+    list_pawns(BLACK, SOUTH_WEST);
+    list_pawns(BLACK, SOUTH_EAST);
+
+    const Bitboard minorSliderTargets = pos.pieces(PAWN, KNIGHT, BISHOP, ROOK);
+
+    for (PieceType pt : {KNIGHT, BISHOP, ROOK, QUEEN})
+    {
+        const Bitboard targets =
+          minorSliderTargets | (pt == KNIGHT || pt == QUEEN ? pos.pieces(QUEEN) : 0);
+
+        for (Bitboard attackers = pos.pieces(pt); attackers;)
+        {
+            const Square from = pop_lsb(attackers);
+            for (Bitboard attacks = Attacks::attacks_bb(pt, from, occupied) & targets; attacks;)
+                list(from, pop_lsb(attacks));
+        }
+    }
+
+    lists.added = added;
+}
 
 void FullThreats::list_changed_rows(Color                   perspective,
                                     Square                  ksq,

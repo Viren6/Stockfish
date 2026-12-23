@@ -553,22 +553,6 @@ sf_never_inline void update_accumulator(const i16* from, i16* to, RowLists& list
 #endif
 }
 
-// Brings the piece-square part of a cache entry up to date
-void update_cached_psq(i16*                            acc,
-                       const WeightType*               weights,
-                       const PSQFeatureSet::IndexList& removed,
-                       const PSQFeatureSet::IndexList& added) {
-#ifdef USE_AVX512ICL
-    ThreatFeatureSet::IndexList noThreats;
-    update_accumulator(acc, acc, weights, nullptr, removed, added, noThreats, noThreats);
-#else
-    RowLists lists;
-    lists.subtract(removed, weights);
-    lists.add(added, weights);
-    update_accumulator(acc, acc, lists);
-#endif
-}
-
 // acc += added - removed
 void exchange_psq(i16* acc, const i16* removed, const i16* added) {
 #if defined(VECTOR)
@@ -807,38 +791,52 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
 #endif
 }
 
-// Append the PSQ feature indices that differ between two piece arrays, given
-// the bitboards of the pieces present before and after the change.
-sf_always_inline void append_changed_psq_indices(Color                               perspective,
-                                                 Square                              ksq,
-                                                 const std::array<Piece, SQUARE_NB>& oldPieces,
-                                                 Bitboard                            oldBB,
-                                                 const std::array<Piece, SQUARE_NB>& newPieces,
-                                                 Bitboard                            newBB,
-                                                 PSQFeatureSet::IndexList&           removed,
-                                                 PSQFeatureSet::IndexList&           added) {
-    const Bitboard changedBB = get_changed_pieces(oldPieces, newPieces);
-    const Bitboard removedBB = changedBB & oldBB;
-    const Bitboard addedBB   = changedBB & newBB;
+// Brings an entry of the cache up to date with a board
+void update_cache_entry(AccumulatorCaches::Entry&           entry,
+                        Color                               perspective,
+                        Square                              ksq,
+                        const std::array<Piece, SQUARE_NB>& pieces,
+                        Bitboard                            pieceBB,
+                        const WeightType*                   weights) {
+    const Bitboard changedBB = get_changed_pieces(entry.pieces, pieces);
+    const Bitboard removedBB = changedBB & entry.pieceBB;
+    const Bitboard addedBB   = changedBB & pieceBB;
+
+    if (!changedBB)
+        return;
+
+    i16* acc = entry.accumulation.data();
 
 #if defined(USE_AVX512ICL)
-    PSQFeatureSet::write_indices(oldPieces, newPieces, removedBB, addedBB, perspective, ksq,
+    PSQFeatureSet::IndexList    removed, added;
+    ThreatFeatureSet::IndexList noThreats;
+
+    PSQFeatureSet::write_indices(entry.pieces, pieces, removedBB, addedBB, perspective, ksq,
                                  removed, added);
+    update_accumulator(acc, acc, weights, nullptr, removed, added, noThreats, noThreats);
 #else
-    Bitboard r = removedBB;
-    while (r)
+    RowLists   lists;
+    const auto row = [&](Square sq, Piece pc) {
+        return RowLists::row(weights, PSQFeatureSet::make_index(perspective, sq, pc, ksq));
+    };
+
+    for (Bitboard r = removedBB; r;)
     {
-        const Square sq = pop_lsb(r);
-        removed.push_back(PSQFeatureSet::make_index(perspective, sq, oldPieces[sq], ksq));
+        const Square sq  = pop_lsb(r);
+        *--lists.removed = row(sq, entry.pieces[sq]);
     }
 
-    Bitboard a = addedBB;
-    while (a)
+    for (Bitboard a = addedBB; a;)
     {
         const Square sq = pop_lsb(a);
-        added.push_back(PSQFeatureSet::make_index(perspective, sq, newPieces[sq], ksq));
+        *lists.added++  = row(sq, pieces[sq]);
     }
+
+    update_accumulator(acc, acc, lists);
 #endif
+
+    entry.pieces  = pieces;
+    entry.pieceBB = pieceBB;
 }
 
 void undo_dirty_piece(const DirtyPiece&             dirtyPiece,
@@ -874,37 +872,27 @@ void update_accumulator_refresh_cache(Color                     perspective,
                                       AccumulatorState&         accumulator,
                                       AccumulatorCaches&        cache) {
 
-    const int                psqBlock   = PSQFeatureSet::block(pos, perspective);
-    const Square             ksq        = pos.square<KING>(perspective);
-    auto&                    entry      = cache[psqBlock][ksq][perspective];
-    const auto*              psqWeights = featureTransformer.psq_weights(psqBlock);
-    PSQFeatureSet::IndexList removed, added;
+    const int    psqBlock   = PSQFeatureSet::block(pos, perspective);
+    const Square ksq        = pos.square<KING>(perspective);
+    auto&        entry      = cache[psqBlock][ksq][perspective];
+    const auto*  psqWeights = featureTransformer.psq_weights(psqBlock);
+    const auto*  thrWeights = &featureTransformer.threatAndPpWeights[0];
 
-    append_changed_psq_indices(perspective, ksq, entry.pieces, entry.pieceBB, pos.piece_array(),
-                               pos.pieces(), removed, added);
-
-    entry.pieceBB = pos.pieces();
-    entry.pieces  = pos.piece_array();
-
-    ThreatFeatureSet::IndexList active;
-    ThreatFeatureSet::append_active_indices(perspective, pos, active);
-    PairFeatureSet::append_active_indices(perspective, pos, active);
+    update_cache_entry(entry, perspective, ksq, pos.piece_array(), pos.pieces(), psqWeights);
 
     accumulator.computed[perspective] = true;
 
-    const auto* thrWeights = &featureTransformer.threatAndPpWeights[0];
-
-    if (removed.size() + added.size() > 0)
-        update_cached_psq(entry.accumulation.data(), psqWeights, removed, added);
-
 #ifdef USE_AVX512ICL
     PSQFeatureSet::IndexList    noPsq;
-    ThreatFeatureSet::IndexList noThreats;
+    ThreatFeatureSet::IndexList noThreats, active;
+    ThreatFeatureSet::append_active_indices(perspective, pos, active);
+    PairFeatureSet::append_active_indices(perspective, pos, active);
     update_accumulator(entry.accumulation.data(), accumulator.accumulation[perspective].data(),
                        psqWeights, thrWeights, noPsq, noPsq, noThreats, active);
 #else
     RowLists lists;
-    lists.add(active, thrWeights);
+    ThreatFeatureSet::list_active_rows(perspective, pos, thrWeights, lists);
+    PairFeatureSet::list_active_rows(perspective, pos, thrWeights, lists);
     update_accumulator(entry.accumulation.data(), accumulator.accumulation[perspective].data(),
                        lists);
 #endif
@@ -964,38 +952,16 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
     const auto* oldPsqWeights = featureTransformer.psq_weights(oldBlock);
     const auto* psqWeights    = featureTransformer.psq_weights(psqBlock);
 
-    // "Remove" means we need to remove them from the cache entry,
-    // "Add" means add them to the entry to get the accumulator we want
-    PSQFeatureSet::IndexList oldRemove, oldAdd, newRemove, newAdd;
-
-    append_changed_psq_indices(perspective, oldKsq, oldEntry.pieces, oldEntry.pieceBB,
-                               previousPieces, previousPieceBB, oldRemove, oldAdd);
-    append_changed_psq_indices(perspective, ksq, newEntry.pieces, newEntry.pieceBB, pieces, pieceBB,
-                               newRemove, newAdd);
-
-    const auto* threatPpBase = &featureTransformer.threatAndPpWeights[0];
-
-    if (oldRemove.size() + oldAdd.size() > 0)
-    {
-        update_cached_psq(oldEntry.accumulation.data(), oldPsqWeights, oldRemove, oldAdd);
-
-        oldEntry.pieces  = previousPieces;
-        oldEntry.pieceBB = previousPieceBB;
-    }
-
-    if (newRemove.size() + newAdd.size() > 0)
-    {
-        update_cached_psq(newEntry.accumulation.data(), psqWeights, newRemove, newAdd);
-
-        newEntry.pieces  = pieces;
-        newEntry.pieceBB = pieceBB;
-    }
+    update_cache_entry(oldEntry, perspective, oldKsq, previousPieces, previousPieceBB,
+                       oldPsqWeights);
+    update_cache_entry(newEntry, perspective, ksq, pieces, pieceBB, psqWeights);
 
     ensure_dirty_threats(target);
 
     // Adding the changed threats and pp features to the old accumulator gives (most of) the
     // threats and pp weights that we need
-    auto& toAcc = target.accumulation[perspective];
+    auto&       toAcc        = target.accumulation[perspective];
+    const auto* threatPpBase = &featureTransformer.threatAndPpWeights[0];
 
 #ifdef USE_AVX512ICL
     ThreatFeatureSet::IndexList thrRemoved, thrAdded;  // also contain pp indices

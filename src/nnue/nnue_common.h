@@ -148,27 +148,6 @@ struct RowLists {
     const i8*  rows[2 * MaxRows + 8];
 
     static const i8* row(const i8* weights, usize index) { return weights + index * RowSize; }
-
-    // Whole lists, a few rows at a time and at least once, as their sizes are a surprise. What is
-    // written behind the end does no harm, provided that the rows to subtract come first.
-    template<typename IndexList>
-    void subtract(const IndexList& indices, const i8* weights) {
-        assert(added == rows + MaxRows);
-        write(removed -= indices.size(), indices.begin(), indices.ssize(), weights);
-    }
-
-    template<typename IndexList>
-    void add(const IndexList& indices, const i8* weights) {
-        write(added, indices.begin(), indices.ssize(), weights);
-        added += indices.size();
-    }
-
-   private:
-    static void write(const i8** to, const u16* indices, int size, const i8* weights) {
-        ROLLED_FOR (int i = 0; i == 0 || i < size; i += 4)
-            UNROLLED_FOR (int k = i; k < i + 4; ++k)
-                to[k] = row(weights, indices[k]);
-    }
 };
 
 }  // namespace Stockfish::Eval::NNUE
