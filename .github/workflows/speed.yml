@@ -1,6 +1,5 @@
-# How much faster is one version than another that searches the same nodes? Measured on GitHub's own
-# machines: Apple M1, Neoverse N2, Intel Coffee Lake, the x86 server of the day, Windows.
-# Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself.
+# Where does the time go on ARM? Three versions of one program (master, v3, v4), two kinds of machine, sampled address by address.
+# Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself; three jobs of about ten minutes.
 name: speed
 on:
   push:
@@ -11,64 +10,60 @@ permissions:
 concurrency:
   group: speed
   cancel-in-progress: true
-env:
-  OLD: v3
-  NEW: v4
 jobs:
-  speed:
+  profile:
     name: ${{ matrix.c.name }}
     runs-on: ${{ matrix.c.os }}
-    timeout-minutes: 75
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
         c:
-          - { name: "Apple M1, clang", os: macos-15, arch: apple-silicon, comp: clang, sh: bash }
-          - { name: "Neoverse N2, g++", os: ubuntu-24.04-arm, arch: armv8-dotprod, comp: gcc, sh: bash }
-          - { name: "Neoverse N2, clang", os: ubuntu-24.04-arm, arch: armv8-dotprod, comp: clang, sh: bash }
-          - { name: "Intel Mac, bmi2, clang", os: macos-15-intel, arch: x86-64-bmi2, comp: clang, sh: bash }
-          - { name: "x86 server, bmi2, g++", os: ubuntu-24.04, arch: x86-64-bmi2, comp: gcc, sh: bash }
-          - { name: "x86 server, avx2, g++", os: ubuntu-24.04, arch: x86-64-avx2, comp: gcc, sh: bash }
-          - { name: "x86 server, sse41, g++", os: ubuntu-24.04, arch: x86-64-sse41-popcnt, comp: gcc, sh: bash }
-          - { name: "x86 server, its best type, g++", os: ubuntu-24.04, arch: native, comp: gcc, sh: bash }
-          - { name: "Windows, bmi2, mingw g++", os: windows-2025, arch: x86-64-bmi2, comp: mingw, sh: "msys2 {0}" }
+          - { name: "Neoverse, clang", id: neoverse-clang, os: ubuntu-24.04-arm, arch: armv8-dotprod, comp: clang, what: "master v3 v4", race: "master=bin/master v3=bin/v3 v4=bin/v4 v4_copy=bin/v4_copy", rounds: 24 }
+          - { name: "Neoverse, g++", id: neoverse-gcc, os: ubuntu-24.04-arm, arch: armv8-dotprod, comp: gcc, what: "master v4", race: "master=bin/master master_copy=bin/master_copy v4=bin/v4 v4_copy=bin/v4_copy", rounds: 24 }
+          - { name: "Apple, clang", id: apple-clang, os: macos-15, arch: apple-silicon, comp: clang, what: "master v3 v4", race: "master=bin/master v3=bin/v3 v4=bin/v4", rounds: 24 }
     defaults:
       run:
-        shell: ${{ matrix.c.sh }}
+        shell: bash
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with: { path: tool, persist-credentials: false }
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with: { path: old, ref: "${{ env.OLD }}", persist-credentials: false }
+        with: { path: master, ref: 358d194869379c360bc59992efd73783fbd203ee, persist-credentials: false }
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with: { path: new, ref: "${{ env.NEW }}", persist-credentials: false }
-      - name: Compiler for Windows
-        if: runner.os == 'Windows'
-        uses: msys2/setup-msys2@e9898307ac31d1a803454791be09ab9973336e1c # v2.31.1
-        with: { msystem: mingw64, install: mingw-w64-x86_64-gcc make git python }
-      - name: Profile tools for clang on Linux
-        if: runner.os == 'Linux' && matrix.c.comp == 'clang'
-        run: sudo apt-get update && sudo apt-get install -y clang lld llvm
-      - name: The machine
+        with: { path: v3, ref: e7be91d1627a18d9d178c991d81aa582cd6b7001, persist-credentials: false }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { path: v4, ref: ed821f4d7f39f16c898ff43491b190fa544a84a7, persist-credentials: false }
+      - name: Tools
         run: |
-          uname -a; lscpu 2>/dev/null || sysctl -n machdep.cpu.brand_string hw.ncpu 2>/dev/null || head -20 /proc/cpuinfo
-      # Two programs of each version, trained with two different profiles: a compiler places the code anew every time,
-      # and that alone is worth up to one per cent.
-      - name: Build both with their profile, twice
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -q > /dev/null
+            sudo apt-get install -y -q clang lld llvm > /dev/null
+            sudo apt-get install -y -q "linux-tools-$(uname -r)" > /dev/null || sudo apt-get install -y -q linux-tools-azure > /dev/null || sudo apt-get install -y -q linux-tools-generic > /dev/null || true
+            sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 || true
+          fi
+      # -g only adds a description for the reader of the profile, the code stays the same
+      - name: Build, each with its own profile
         run: |
           mkdir -p bin
-          (cd old/src && make net) && cp old/src/nn-*.nnue new/src/
-          for s in 13 12; do
-            for d in old new; do
-              (cd $d/src && make -j4 profile-build ARCH=${{ matrix.c.arch }} COMP=${{ matrix.c.comp }} PGOBENCH="./stockfish bench 16 1 $s" > ../build.log 2>&1) || {
-                echo "::error title=build of $d::$(tail -8 $d/build.log | tr '\n' ' ' | cut -c1-900)"; tail -30 $d/build.log; exit 1; }
-              X=; [ -e $d/src/stockfish.exe ] && X=.exe
-              mv $d/src/stockfish$X bin/$d$s$X
-            done
+          for d in ${{ matrix.c.what }}; do
+            t=$SECONDS
+            if [ "$RUNNER_OS" = macOS ]; then export LDFLAGS="-Wl,-object_path_lto,$PWD/$d/src/lto.o"; fi
+            (cd $d/src && CXXFLAGS=-g make -j4 profile-build ARCH=${{ matrix.c.arch }} COMP=${{ matrix.c.comp }} > ../build.log 2>&1) || {
+              echo "::error title=build of $d::$(tail -8 $d/build.log | tr '\n' ' ' | tr -d '%' | cut -c1-1500)"; tail -40 $d/build.log; exit 1; }
+            if [ "$RUNNER_OS" = macOS ]; then dsymutil $d/src/stockfish -o bin/$d.dSYM || true; fi
+            mv $d/src/stockfish bin/$d
+            echo "$d built in $((SECONDS - t)) s"
           done
-      - name: Measure
-        env:
-          NAME: ${{ matrix.c.name }}
-        run: |
-          X=; [ -e bin/old13.exe ] && X=.exe
-          python3 tool/pairs.py 40 13 bin/old13$X bin/new13$X bin/old12$X bin/new12$X
+          for d in master v4; do cp bin/$d bin/${d}_copy; done
+      - name: The machine and its counters
+        run: python3 tool/facts.py --runs=2 $(for d in ${{ matrix.c.what }}; do echo $d=bin/$d; done)
+      - name: Speed of all together
+        run: python3 tool/latin.py --rounds=${{ matrix.c.rounds }} --bench="16 1 13" --notice="speed on ${{ matrix.c.id }}" --mixed ${{ matrix.c.race }}
+      - name: Where master spends its time
+        run: python3 tool/prof.py master=bin/master
+      - name: Where v3 spends its time
+        if: contains(matrix.c.what, 'v3')
+        run: python3 tool/prof.py v3=bin/v3
+      - name: Where v4 spends its time
+        run: python3 tool/prof.py v4=bin/v4
