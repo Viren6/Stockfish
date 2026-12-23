@@ -1626,7 +1626,7 @@ moves_loop:  // When in check, search starts here
             // are not allowed deep, relative to rootDepth, in the search tree.
             Depth d =
               std::max(1, newDepth + std::min(divide<1024>(-r), ss->ply < 2 * rootDepth ? 2 : 0))
-              + 2 * PvNode;
+              + PvNode;
 
             ss->reduction = newDepth - d;
             value         = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, d, true);
