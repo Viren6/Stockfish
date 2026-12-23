@@ -619,6 +619,7 @@ void Position::compute_threats() const {
 void Position::set_state() const {
 
     st->key               = sideToMove;
+    st->minorPieceKey     = 0ULL;
     st->nonPawnKey[WHITE] = st->nonPawnKey[BLACK] = 0ULL;
     st->pawnKey                                   = 0ULL;
     st->nonPawnMaterial[WHITE] = st->nonPawnMaterial[BLACK] = VALUE_ZERO;
@@ -640,7 +641,12 @@ void Position::set_state() const {
             st->nonPawnKey[color_of(pc)] ^= Zobrist::psq[pc][s];
 
             if (type_of(pc) != KING)
+            {
                 st->nonPawnMaterial[color_of(pc)] += PieceValue[pc];
+
+                if (type_of(pc) <= BISHOP)
+                    st->minorPieceKey ^= Zobrist::psq[pc][s];
+            }
         }
     }
 
@@ -934,7 +940,8 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     // ones which are going to be recalculated from scratch anyway
     std::memcpy(st, previousSt, offsetof(StateInfo, key));
 
-    Key k = previousSt->key ^ Zobrist::side;
+    Key k        = previousSt->key ^ Zobrist::side;
+    Key minorKey = previousSt->minorPieceKey;
 
     // Increment ply counters. In particular, rule50 will be reset to zero later on
     // in case of a capture or a pawn move.
@@ -1013,6 +1020,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
         {
             st->nonPawnMaterial[them] -= PieceValue[captured];
             st->nonPawnKey[them] ^= Zobrist::psq[captured][capsq];
+
+            if (type_of(captured) <= BISHOP)
+                minorKey ^= Zobrist::psq[captured][capsq];
         }
 
         dp.remove_pc = captured;
@@ -1098,6 +1108,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
                              ^ Zobrist::material(pc, pieceCount[pc] - 1);
             st->nonPawnKey[us] ^= Zobrist::psq[promotion][to];
 
+            if (pt <= BISHOP)
+                minorKey ^= Zobrist::psq[promotion][to];
+
             // Update material
             st->nonPawnMaterial[us] += PieceValue[promotion];
         }
@@ -1111,10 +1124,16 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     }
 
     else
+    {
         st->nonPawnKey[us] ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
 
-    // Update the key with the final value
+        if (type_of(pc) <= BISHOP)
+            minorKey ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
+    }
+
+    // Update the keys with the final value
     st->key = dirties.key = k;
+    st->minorPieceKey     = minorKey;
 
     // Switch side before prefetching to get correct history entries
     sideToMove = ~sideToMove;
@@ -1123,6 +1142,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     {
         prefetch(&history->pawn_entry(*this)[pc][to]);
         prefetch(&history->pawn_correction_entry(*this));
+        prefetch(&history->minor_piece_correction_entry(*this));
         prefetch(&history->nonpawn_correction_entry<WHITE>(*this));
         prefetch(&history->nonpawn_correction_entry<BLACK>(*this));
     }
@@ -1729,6 +1749,7 @@ void Position::do_null_move() {
 
     // Remaining fields are recomputed, invalidated or overwritten below.
     std::memcpy(st, previousSt, offsetof(StateInfo, blockersForKing));
+    st->minorPieceKey = previousSt->minorPieceKey;
 
 
     if (st->epSquare != SQ_NONE)

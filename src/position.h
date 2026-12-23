@@ -74,6 +74,9 @@ struct alignas(64) StateInfo {
     Bitboard           checkSquares[PIECE_TYPE_NB];
     Bitboard           threats[PIECE_TYPE_NB];
     Bitboard           pinners[COLOR_NB];
+
+    // Copied when making a move, on its own: the first cache line is full
+    Key minorPieceKey;
 };
 
 static_assert(offsetof(StateInfo, key) == 64 && offsetof(StateInfo, checkSquares) == 128);
@@ -167,6 +170,7 @@ class Position {
 
     const std::array<u8, COLOR_NB>& net_blocks() const;
     Key                             pawn_key() const;
+    Key                             minor_piece_key() const;
     Key                             non_pawn_key(Color c) const;
 
     // Other properties of the position
@@ -406,6 +410,8 @@ inline int Position::net_stack() const { return st->netStack[sideToMove]; }
 inline int Position::net_block(Color perspective) const { return st->netBlock[perspective]; }
 
 inline const std::array<u8, COLOR_NB>& Position::net_blocks() const { return st->netBlock; }
+
+inline Key Position::minor_piece_key() const { return st->minorPieceKey ^ sideToMove; }
 
 inline Key Position::non_pawn_key(Color c) const { return st->nonPawnKey[c] ^ sideToMove; }
 
