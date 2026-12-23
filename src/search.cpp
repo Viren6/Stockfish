@@ -653,7 +653,7 @@ bool Search::Worker::iterative_deepening() {
               1.544);
 
             double reduction =
-              (1.468 + mainThread->previousTimeReduction) / (2.0 * timeReduction);
+              (1.468 + mainThread->previousTimeReduction) / (1.98 * timeReduction);
 
             // Age out and update PV variability metric
             totBestMoveChanges /= 2;
@@ -667,6 +667,11 @@ bool Search::Worker::iterative_deepening() {
 
             double highBestMoveEffort = std::clamp(
               interpolate(i64(nodesEffort), i64(75800), i64(104510), 0.969, 0.714), 0.693, 0.838);
+
+            // What went to the other moves measures how open the choice still is: the time
+            // follows it over the whole range, not only between the ends of the clamp
+            highBestMoveEffort *=
+              std::pow((1.04 - std::min(nodesEffort, u64(100000)) / 100000.0) / 0.125, 0.22);
 
             double totalTime = mainThread->tm.optimum() * fallingEval * reduction
                              * bestMoveInstability * highBestMoveEffort;
