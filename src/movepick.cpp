@@ -577,7 +577,7 @@ void MovePicker::finish_quiets(int best) {
         best = largest_key_below(FirstKey);
     }
 
-    out.fill(0);
+    out = {};
     nextKey = best;
 }
 

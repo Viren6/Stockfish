@@ -72,6 +72,9 @@ struct alignas(64) StateInfo {
     Bitboard           checkSquares[PIECE_TYPE_NB];
     Bitboard           threats[PIECE_TYPE_NB];
     Bitboard           pinners[COLOR_NB];
+
+    // The placements either side has left since the last irreversible move, one bit each
+    u64 leftPlacements;
 };
 
 static_assert(offsetof(StateInfo, key) == 64 && offsetof(StateInfo, checkSquares) == 128);
@@ -221,6 +224,7 @@ class Position {
                      DirtyPiece* const   dp  = nullptr);
     template<bool AfterMove = false>
     Key adjust_key50(Key k) const;
+    static constexpr u64 placement_bit(Key nonPawnKey) { return u64(1) << (nonPawnKey >> 58); }
 
     // Data members. What every node needs lies in the first four cache lines.
     alignas(64) std::array<Piece, SQUARE_NB> board;
