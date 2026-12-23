@@ -456,7 +456,7 @@ sf_never_inline void MovePicker::generate_quiets() {
         // penalty for leaving the ward
         const __m512i d    = byte(from, defenderOf);
         const u16     left = _mm512_mask_test_epi32_mask(
-          _mm512_cmplt_epi32_mask(m, _mm512_set1_epi32(CASTLING)), d, byte(m, leavingTo));
+          _mm512_cmplt_epi32_mask(m, _mm512_set1_epi32(CASTLING << 14)), d, byte(m, leavingTo));
         value = _mm512_mask_sub_epi32(
           value, left, value,
           _mm512_permutexvar_epi32(_mm512_lzcnt_epi32(d), _mm512_load_si512(wardPenalty)));
