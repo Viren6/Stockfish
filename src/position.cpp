@@ -1191,17 +1191,22 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
 
     // Calculate the repetition info. It is the ply distance from the previous
     // occurrence of the same position, negative in the 3-fold case, or zero
-    // if the position was not repeated.
-    st->repetition = 0;
-    for (int i = 4; i <= st->repWindow; i += 2)
-    {
-        StateInfo* stp = &stateInfos[(stateIdx - i) & (MAX_HIST - 1)];
-        if (stp->key == st->key && stp->piecePlacement == st->piecePlacement)
+    // if the position was not repeated. Our pieces have to stand as they did
+    // before one of our earlier moves, else there is no need to look back.
+    const u64 left     = st->repWindow ? st->leftPlacements : 0;
+    st->leftPlacements = st->repWindow ? left | placement_bit(previousSt->nonPawnKey[us]) : 0;
+    st->repetition     = 0;
+
+    if (left & placement_bit(st->nonPawnKey[us]))
+        for (int i = 4; i <= st->repWindow; i += 2)
         {
-            st->repetition = stp->repetition ? -i : i;
-            break;
+            StateInfo* stp = &stateInfos[(stateIdx - i) & (MAX_HIST - 1)];
+            if (stp->key == st->key && stp->piecePlacement == st->piecePlacement)
+            {
+                st->repetition = stp->repetition ? -i : i;
+                break;
+            }
         }
-    }
 
     assert(pos_is_ok());
 
@@ -1684,7 +1689,8 @@ void Position::do_null_move() {
 
     st->key ^= Zobrist::side;
 
-    st->repWindow = 0;
+    st->repWindow      = 0;
+    st->leftPlacements = 0;
 
     st->capturedPiece = NO_PIECE;
 
@@ -1875,6 +1881,11 @@ bool Position::has_repeated() const {
 // Tests if the position has a move which draws by repetition.
 // This function accurately matches the outcome of is_draw() over all legal moves.
 bool Position::upcoming_repetition(int ply) const {
+
+    // The opponent has to be back where he was before one of his earlier moves
+    if (!(st->leftPlacements & placement_bit(st->nonPawnKey[~sideToMove])))
+        return false;
+
     Key originalKey = st->key;
     Key other       = originalKey ^ stateInfos[(stateIdx - 1) & (MAX_HIST - 1)].key ^ Zobrist::side;
 
