@@ -1585,9 +1585,6 @@ moves_loop:  // When in check, search starts here
             // Decrease/increase reduction for moves with a good/bad history
             r -= divide<4096>(ss->statScore * 429);
 
-            // Reduce less with many pieces on the board
-            r -= 30 * (pos.count<ALL_PIECES>() - 17);
-
             // Scale up reductions for expected ALL nodes
             r += allNode * all_node_reduction(r, depth);
 
