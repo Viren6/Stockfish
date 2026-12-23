@@ -1350,8 +1350,10 @@ moves_loop:  // When in check, search starts here
         if (!rootNode && pos.non_pawn_material(us) && !is_loss(bestValue))
         {
             // Skip quiet moves if movecount exceeds our threshold
-            // (moveCount >= (4 + depth * depth) / (3 - improving - ss->ttPv), without the division)
-            mp.skip_quiet_moves((moveCount + 1) * (3 - improving - ss->ttPv) > 4 + depth * depth);
+            // (moveCount >= (4 + depth * depth) / (3 - improving - ss->ttPv) - ss->ttPv, without the
+            // division)
+            mp.skip_quiet_moves((moveCount + 1 + ss->ttPv) * (3 - improving - ss->ttPv)
+                                > 4 + depth * depth);
 
             // Reduced depth of the next LMR search
             int lmrDepth = newDepth - divide<1024>(r);
