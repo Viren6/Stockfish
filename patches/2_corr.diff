@@ -1,0 +1,76 @@
+diff --git a/src/history.h b/src/history.h
+index 96f6e257..9849ef15 100644
+--- a/src/history.h
++++ b/src/history.h
+@@ -219,6 +219,8 @@ struct SharedHistories {
+         return correctionHistory[pos.pawn_key() & sizeMinus1];
+     }
+ 
++    const auto& correction_entry(Key key) const { return correctionHistory[key & sizeMinus1]; }
++
+     template<Color c>
+     auto& nonpawn_correction_entry(const Position& pos) {
+         return correctionHistory[pos.non_pawn_key(c) & sizeMinus1];
+diff --git a/src/position.cpp b/src/position.cpp
+index 6e9ef426..8abc9ed4 100644
+--- a/src/position.cpp
++++ b/src/position.cpp
+@@ -1671,17 +1671,18 @@ void Position::update_piece_threats(Piece               pc,
+ 
+ #endif
+ 
+-Key Position::prefetch_key(Move m) const {
++std::pair<Key, Key> Position::prefetch_keys(Move m) const {
+     Square from     = m.from_sq();
+     Square to       = m.to_sq();
+     Piece  pc       = piece_on(from);
+     Piece  captured = piece_on(to);
+-    Key    k        = st->key ^ Zobrist::side;
+-
+-    k ^= Zobrist::psq[captured][to] ^ Zobrist::psq[pc][to] ^ Zobrist::psq[pc][from];
++    bool   pawn     = type_of(pc) == PAWN;
++    Key    change   = Zobrist::psq[pc][to] ^ Zobrist::psq[pc][from];
++    Key    k        = st->key ^ Zobrist::side ^ Zobrist::psq[captured][to] ^ change;
+ 
+     // Captures and pawn moves set the counter back
+-    return adjust_key50<true>(k, st->rule50 * !((type_of(pc) == PAWN) | bool(captured)));
++    return {adjust_key50<true>(k, st->rule50 * !(pawn | bool(captured))),
++            (pawn ? st->pawnKey : st->nonPawnKey[sideToMove]) ^ change};
+ }
+ 
+ // Helper used to do/undo a castling move. This is a bit
+diff --git a/src/position.h b/src/position.h
+index 6590fa9e..a4e9a78c 100644
+--- a/src/position.h
++++ b/src/position.h
+@@ -159,7 +159,8 @@ class Position {
+ 
+     // Accessing hash keys
+     Key key() const;
+-    Key prefetch_key(Move m) const;
++    // For prefetches: the hash key after a move, and that of the pawns or pieces that moved
++    std::pair<Key, Key> prefetch_keys(Move m) const;
+     Key material_key() const;
+     int net_stack() const;
+     int net_block(Color perspective) const;
+diff --git a/src/search.cpp b/src/search.cpp
+index 9b49da9e..b6c5aff8 100644
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -805,10 +805,13 @@ void Search::Worker::search_aspiration_window(Stack* ss, usize multiPV, int sear
+     }
+ }
+ 
+-// Fetches the hash entry of the position after a move. prefetch_key() does not model castling,
+-// en passant or promotion exactly: for these rare moves the prefetch lands on an unused line.
++// Fetches the hash entry of the position after a move and the one of its correction entries that
++// a move without a capture changes. prefetch_keys() does not model castling, en passant or
++// promotion exactly: for these rare moves the prefetches land on unused lines.
+ sf_always_inline void Search::Worker::prefetch_entry(const Position& pos, const Move move) const {
+-    prefetch(tt.get_cluster(pos.prefetch_key(move)));
++    const auto [hashKey, placementKey] = pos.prefetch_keys(move);
++    prefetch(tt.get_cluster(hashKey));
++    prefetch(&sharedHistory.correction_entry(placementKey));
+ }
+ 
+ void Search::Worker::do_move(

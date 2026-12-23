@@ -1,0 +1,35 @@
+# What is each kind of prefetch worth in a real game with several threads? Every job gets a machine by chance, builds the public branch v5-rebased with two small speed patches and a switch for every kind of prefetch,
+# and lets one process with four threads (then four processes) search every position with 16 settings of the switches.
+# Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself after about 19 minutes.
+name: fetches
+on:
+  push:
+    branches: [ speedtest ]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fetches
+  cancel-in-progress: true
+jobs:
+  race:
+    name: machine ${{ matrix.n }}
+    runs-on: ${{ matrix.n == 10 && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 21
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 ]
+    steps:
+      - name: Clock
+        run: echo "T0=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { path: tool, persist-credentials: false }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { path: base, ref: 74fe2af2be30d9fdad5e223023a95f2f2b941282, persist-credentials: false }
+      - name: Patches
+        run: for d in tool/patches/*.diff; do git -C base apply --whitespace=nowarn "$PWD/$d"; done
+      - name: Build and measure
+        run: |
+          case "$(uname -m)" in aarch64) a=ARCHS=armv8-dotprod;; *) a=ARCHS=x86-64-bmi2,x86-64-avx512;; esac
+          python3 tool/switch.py base $a LIMIT=1080 JOB=${{ matrix.n }} TRAIN=$(( 12 + ${{ matrix.n }} % 3 ))
