@@ -1,0 +1,44 @@
+# Which build of master is the fastest on Intel servers with AVX-512? Every job gets a machine by chance and says what it is; jobs on other processors end at once.
+# Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself.
+name: builds
+on:
+  push:
+    branches: [ speedtest ]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: builds
+  cancel-in-progress: true
+jobs:
+  race:
+    name: ${{ matrix.os }} ${{ matrix.n }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-24.04, ubuntu-22.04 ]
+        n: [ 1, 2, 3, 4, 5 ]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { path: tool, persist-credentials: false }
+      - name: Which machine
+        id: m
+        run: python3 tool/machine.py
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        if: steps.m.outputs.list != ''
+        with: { path: master, ref: 2f24354ca86b97ebfad8914584080d611c80e1c5, persist-credentials: false }
+      - name: Build, each with its own profile
+        if: steps.m.outputs.list != ''
+        run: |
+          mkdir -p bin; (cd master/src && make net > /dev/null 2>&1)
+          for a in ${{ steps.m.outputs.list }}; do cp -r master tree-$a; (cd tree-$a/src && make -j2 profile-build ARCH=x86-64-$a COMP=gcc > ../build.log 2>&1 && mv stockfish ../../bin/$a) & done; wait
+          for a in ${{ steps.m.outputs.list }}; do [ -x bin/$a ] || { echo "::error title=build of $a::$(tail -8 tree-$a/build.log | tr '\n' ' ' | tr -d '%' | cut -c1-1500)"; exit 1; }; done
+          [ -x bin/vnni512 ] || cp bin/bmi2 bin/bmi2_copy; [ -x bin/avx512icl ] || cp bin/avx512 bin/avx512_copy; ls -la bin; echo "built after $SECONDS s"
+      - name: Race
+        if: steps.m.outputs.list != ''
+        run: python3 tool/latin.py --rounds=40 --bench="16 1 13" --notice="builds of master" bmi2=bin/bmi2 $(cd bin && for a in *; do [ $a = bmi2 ] || echo "$a=bin/$a"; done)
