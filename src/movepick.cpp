@@ -63,7 +63,6 @@ namespace {
 constexpr int LesserWeight       = 20;  // times the piece: attacked by a lesser piece
 constexpr int HangingWeight      = 20;  // times the piece: attacked and not defended
 constexpr int PrevWeight         = 20;  // times the piece: attacked by the piece just moved
-constexpr int WardWeight         = 40;  // times the piece that loses its only defender
 constexpr int CheckBonus         = 16384;
 constexpr int RookCheckBonus     = 6000;
 constexpr int LosingCheckPenalty = 30000;
@@ -350,36 +349,6 @@ sf_never_inline void MovePicker::generate_quiets() {
         attackedByPrev =
           ours & Attacks::piece_attacks_bb(pos.piece_on(prevSq), prevSq, pos.pieces());
 
-    // Sole defenders of an attacked piece (the ward, the most valuable one if there are more), and
-    // the squares from which they do not protect it any longer. Eight have their place in the
-    // tables below, there are nearly never more.
-    constexpr int        TableSize = 8;
-    alignas(64) Bitboard defender[2 * TableSize]{}, leaving[2 * TableSize]{};
-    alignas(64) int      wardPenalty[3 * TableSize]{};
-    int                  defenders = 0;
-
-    for (Bitboard b = underAttack & once & ~twice; b;)
-    {
-        const Square   s       = pop_lsb(b);
-        const Bitboard d       = pos.attackers_to(s) & ours;
-        const int      penalty = WardWeight * PieceValue[pos.piece_on(s)];
-
-        int i = 0;
-        while (i < defenders && defender[i] != d)
-            ++i;
-
-        if (i == defenders)
-            defenders++;
-        else if (penalty <= wardPenalty[TableSize + i])
-            continue;
-
-        // A pawn protects a square from where a pawn of the other color would attack it
-        const Piece pc             = Piece(pos.piece_on(lsb(d)) ^ 8);
-        defender[i]                = d;
-        leaving[i]                 = ~Attacks::piece_attacks_bb(pc, s, pos.pieces() ^ d);
-        wardPenalty[TableSize + i] = penalty;
-    }
-
     // The six [piece][to] tables are summed up row by row for every type of piece there is.
     // This touches each cache line once and lets the CPU load all of them at the same time.
     QuietSums sums;
@@ -392,12 +361,10 @@ sf_never_inline void MovePicker::generate_quiets() {
     const auto table = [](const auto& t) { return _mm512_load_si512(t.data()); };
 
     // One byte for every square. Threats: bit 7 for all pieces, the next ones for each type.
-    const i16*    mainHist   = reinterpret_cast<const i16*>(&(*mainHistory)[us]);
-    const __m512i board      = _mm512_loadu_si512(pos.piece_array().data());
-    const __m512i threats    = masks_by_square(_mm512_loadu_si512(pos.all_threats()));
-    const __m512i slots      = _mm512_loadu_si512(QuietSums::Slots.data());
-    const __m512i defenderOf = masks_by_square(_mm512_load_si512(defender));
-    const __m512i leavingTo  = masks_by_square(_mm512_load_si512(leaving));
+    const i16*    mainHist = reinterpret_cast<const i16*>(&(*mainHistory)[us]);
+    const __m512i board    = _mm512_loadu_si512(pos.piece_array().data());
+    const __m512i threats  = masks_by_square(_mm512_loadu_si512(pos.all_threats()));
+    const __m512i slots    = _mm512_loadu_si512(QuietSums::Slots.data());
 
     // Two more sets have their place beside the check squares of pawn to queen
     constexpr int HangingBit = 1 << 1, PrevBit = 1 << 0;
@@ -478,26 +445,12 @@ sf_never_inline void MovePicker::generate_quiets() {
         value = _mm512_mask_add_epi32(value, bits(setsFrom, PrevBit), value,
                                       _mm512_permutexvar_epi32(pc, table(PieceWeight<PrevWeight>)));
 
-        // penalty for leaving the ward
-        const __m512i d    = byte(from, defenderOf);
-        const u16     left = _mm512_mask_test_epi32_mask(
-          _mm512_cmplt_epi32_mask(m, _mm512_set1_epi32(CASTLING << 14)), d, byte(m, leavingTo));
-        value = _mm512_mask_sub_epi32(
-          value, left, value,
-          _mm512_permutexvar_epi32(_mm512_lzcnt_epi32(d), _mm512_load_si512(wardPenalty)));
-
         const __m512i number = _mm512_add_epi32(lanes, _mm512_set1_epi32(i));
         const __m512i key =
           _mm512_mask_sub_epi32(noKey, valid, _mm512_slli_epi32(value, KeyShift), number);
         _mm512_storeu_si512(keys + i, key);
         best = _mm512_max_epi32(best, key);
     }
-
-    for (int d = TableSize; d < defenders; ++d)
-        for (int i = 0; i < n; ++i)
-            if ((defender[d] & moves[i].from_sq()) && (leaving[d] & moves[i].to_sq())
-                && moves[i].type_of() != CASTLING)
-                keys[i] -= KeyScale * wardPenalty[TableSize + d];
 
     finish_quiets(_mm512_reduce_max_epi32(best));
 }
@@ -525,26 +478,15 @@ sf_never_inline void MovePicker::generate_quiets() {
     threatByLesser[QUEEN] = threats[ROOK] | threatByLesser[ROOK];
     threatByLesser[KING]  = 0;
 
-    // Our pieces that stand badly: attacked and undefended, attacked by the piece that has just
-    // moved, or tied to an attacked piece (its ward) as the only defender.
-    Bitboard hanging = 0, attackedByPrev = 0, soleDefenders = 0;
-    Square   ward[SQUARE_NB];
+    // Our pieces that stand badly: attacked and undefended, or attacked by the piece that has just
+    // moved.
+    Bitboard hanging = 0, attackedByPrev = 0;
 
     for (Bitboard b = ours & ~pos.pieces(KING) & attacked; b;)
     {
-        const Square   s         = pop_lsb(b);
-        const Bitboard defenders = pos.attackers_to(s) & ours;
-
-        if (!defenders)
+        const Square s = pop_lsb(b);
+        if (!(pos.attackers_to(s) & ours))
             hanging |= s;
-        else if (!more_than_one(defenders))
-        {
-            const Square d = lsb(defenders);
-            if (!(soleDefenders & d)
-                || PieceValue[pos.piece_on(s)] > PieceValue[pos.piece_on(ward[d])])
-                ward[d] = s;
-            soleDefenders |= d;
-        }
     }
 
     if (prevSq != SQ_NONE && (pos.pieces(~us) & prevSq))
@@ -570,11 +512,6 @@ sf_never_inline void MovePicker::generate_quiets() {
                                   : -LosingCheckPenalty;
     };
 
-    // Penalty for leaving the ward
-    const auto leaving = [&](Square from) {
-        return WardWeight * PieceValue[pos.piece_on(ward[from])];
-    };
-
     // Number of the targets below a square
     const auto below = [](Bitboard targets, Square to) {
         return popcount(targets & (square_bb(to) - 1));
@@ -587,7 +524,7 @@ sf_never_inline void MovePicker::generate_quiets() {
     const auto     push     = [&](Bitboard b) { return us == WHITE ? b << 8 : b >> 8; };
     const int      up       = pawn_push(us);
     const Bitboard pawns    = pos.pieces(us, PAWN) & (~pinned | file_bb(ksq));
-    const Bitboard special  = pawns & (hanging | attackedByPrev | soleDefenders);
+    const Bitboard special  = pawns & (hanging | attackedByPrev);
     const Bitboard checks   = pos.check_squares(PAWN);
     const Bitboard lastRank = us == WHITE ? Rank8BB : Rank1BB;
     const Bitboard single   = push(pawns) & ~occupied;
@@ -619,8 +556,6 @@ sf_never_inline void MovePicker::generate_quiets() {
             int value = standing(PAWN, from);
             if (checks & to)
                 value += check(PAWN, Move(from, to));
-            if ((soleDefenders & from) && !(Attacks::attacks_bb(PAWN, to, us) & ward[from]))
-                value -= leaving(from);
 
             int& key = keys[first + below(targets, to)];
             key += KeyScale * value;
@@ -631,8 +566,7 @@ sf_never_inline void MovePicker::generate_quiets() {
     for (Bitboard b = single & lastRank; b;)
     {
         const Square to = pop_lsb(b), from = Square(to - up);
-        const int    value = standing(PAWN, from) - (soleDefenders & from ? leaving(from) : 0)
-                        + sums[sums.cell(PAWN, to)];
+        const int    value = standing(PAWN, from) + sums[sums.cell(PAWN, to)];
 
         for (PieceType pt : {ROOK, BISHOP, KNIGHT})
         {
@@ -697,13 +631,6 @@ sf_never_inline void MovePicker::generate_quiets() {
                 int&         key = keys[first + below(targets, to)];
                 key += KeyScale * check(pt, Move(from, to));
                 best = std::max(best, key);
-            }
-
-            if (soleDefenders & from)
-            {
-                const Bitboard kept = Attacks::attacks_bb(pt, ward[from], occupied ^ from);
-                for (Bitboard b = targets & ~kept; b;)
-                    keys[first + below(targets, pop_lsb(b))] -= KeyScale * leaving(from);
             }
         } while (free | tied);
     }
