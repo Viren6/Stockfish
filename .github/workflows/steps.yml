@@ -1,0 +1,52 @@
+# What did each step of the speedups bring on today's servers, in the two builds with AVX-512? Ten machines build the steps of the public branch v5-rebased-speedup-only (plan.txt), each program with a profile of its own;
+# then ten machines, whatever they are, take all the programs and measure them in turns with four processes at once, and the first and the last step with one process of four threads.
+# Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself after about 20 minutes.
+name: steps
+on:
+  push:
+    branches: [ speedtest ]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: steps
+  cancel-in-progress: true
+jobs:
+  build:
+    name: build ${{ matrix.n }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 ]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { path: tool, persist-credentials: false }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { path: base, ref: 20b8d48188728f37fd367147701e791284cba0bc, fetch-depth: 40, persist-credentials: false }
+      - name: Build
+        run: python3 tool/build.py ${{ matrix.n }} 10 base out TRAIN=x86-64-avx512icl:13,12,14/x86-64-avx512:14,11
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: "built-${{ matrix.n }}", path: out, retention-days: 1, if-no-files-found: warn }
+  race:
+    name: machine ${{ matrix.n }}
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 ]
+    steps:
+      - name: Clock
+        run: echo "T0=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { path: tool, persist-credentials: false }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { path: base, ref: 20b8d48188728f37fd367147701e791284cba0bc, persist-credentials: false }
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: { pattern: "built-*", path: in, merge-multiple: true }
+      - name: Race
+        run: python3 tool/race.py in base LIMIT=800 SMP=170 JOB=${{ matrix.n }}
