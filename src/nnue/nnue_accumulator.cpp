@@ -348,7 +348,7 @@ sf_always_inline void prefetch_tile(const i8* row, usize j) {
 [[maybe_unused]] void prefetch_tile(const i8*, usize) {}
     #endif
 
-    #if !defined(USE_PAIRED_WIDENING_ADD)
+    #if !defined(USE_PAIRED_WIDENING_ADD) && !defined(USE_EVEN_ODD_WIDENING)
 template<int sign>
 sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile acc, const i8* data) {
     static_assert(sign == +1 || sign == -1);
@@ -569,6 +569,45 @@ sf_never_inline void update_accumulator(const i16* from, i16* to, RowLists& list
             prefetch_tile(rows[i + 1], next);
             acc = apply_row_pair(acc, rows[i], rows[i + 1], tile, vec_broadcast_32(signs[i]),
                                  std::make_integer_sequence<int, Tiling::NumRegs / 2>{});
+        }
+
+        store_tile(j, to, acc);
+    }
+#elif defined(USE_EVEN_ODD_WIDENING)
+    // Every row to subtract goes with one to add, what is left over is multiplied by its sign
+    const int   pairs    = std::min(removed, count - removed);
+    const int   rest     = count - 2 * pairs;
+    const i8**  restRows = &rows[removed > pairs ? pairs : removed + pairs];
+    const vec_t sign     = vec_set_8(removed > pairs ? -1 : +1);
+
+    const auto weights = [](const i8* row, IndexType k) {
+        return vec_load(reinterpret_cast<const vec_t*>(row) + k / 2);
+    };
+
+    ROLLED_FOR (IndexType j = 0; j < Dimensions; increment_index(j))
+    {
+        Tile acc = load_tile(j, from);
+
+        ROLLED_FOR (int i = 0; i < pairs; ++i)
+        {
+            const i8 *removedRow = rows[i] + j, *addedRow = rows[removed + i] + j;
+            UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
+            {
+                const vec_t w0 = weights(removedRow, k), w1 = weights(addedRow, k);
+                acc[k]     = vec_add_16(acc[k], vec_subw_even(w1, w0));
+                acc[k + 1] = vec_add_16(acc[k + 1], vec_subw_odd(w1, w0));
+            }
+        }
+
+        ROLLED_FOR (int i = 0; i < rest; ++i)
+        {
+            const i8* row = restRows[i] + j;
+            UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
+            {
+                const vec_t w = weights(row, k);
+                acc[k]        = vec_maddw_even(acc[k], w, sign);
+                acc[k + 1]    = vec_maddw_odd(acc[k + 1], w, sign);
+            }
         }
 
         store_tile(j, to, acc);
