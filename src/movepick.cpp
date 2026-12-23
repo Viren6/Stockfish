@@ -61,7 +61,6 @@ namespace {
 
 // Weights of the order of quiet moves, used by both versions of the scoring below
 constexpr int LesserWeight       = 20;  // times the piece: attacked by a lesser piece
-constexpr int HangingWeight      = 20;  // times the piece: attacked and not defended
 constexpr int PrevWeight         = 20;  // times the piece: attacked by the piece just moved
 constexpr int CheckBonus         = 16384;
 constexpr int RookCheckBonus     = 6000;
@@ -338,12 +337,6 @@ sf_never_inline void MovePicker::generate_quiets() {
     const Color    us   = pos.side_to_move();
     const Bitboard ours = pos.pieces(us);
 
-    // Our pieces that stand badly. The defenders of all pieces are counted at once.
-    const auto [once, twice] = Attacks::count_attacks_bb(
-      us, pos.pieces(us, PAWN), pos.pieces(us, KNIGHT), pos.pieces(us, BISHOP, QUEEN),
-      pos.pieces(us, ROOK, QUEEN), pos.pieces(us, KING), pos.pieces());
-    const Bitboard underAttack = ours & ~pos.pieces(KING) & pos.threats_by(ALL_PIECES);
-
     Bitboard attackedByPrev = 0;
     if (prevSq != SQ_NONE && (pos.pieces(~us) & prevSq))
         attackedByPrev =
@@ -366,11 +359,10 @@ sf_never_inline void MovePicker::generate_quiets() {
     const __m512i threats  = masks_by_square(_mm512_loadu_si512(pos.all_threats()));
     const __m512i slots    = _mm512_loadu_si512(QuietSums::Slots.data());
 
-    // Two more sets have their place beside the check squares of pawn to queen
-    constexpr int HangingBit = 1 << 1, PrevBit = 1 << 0;
+    // One more set has its place beside the check squares of pawn to queen
+    constexpr int PrevBit = 1 << 0;
 
     __m512i sets = _mm512_loadu_si512(pos.all_check_squares());
-    sets         = _mm512_mask_set1_epi64(sets, 1 << 6, underAttack & ~once);
     sets         = _mm512_mask_set1_epi64(sets, 1 << 7, attackedByPrev);
 
     const __m512i checks = masks_by_square(sets);
@@ -436,9 +428,6 @@ sf_never_inline void MovePicker::generate_quiets() {
         }
 
         // bonus for moving a piece that stands badly
-        value =
-          _mm512_mask_add_epi32(value, bits(setsFrom, HangingBit), value,
-                                _mm512_permutexvar_epi32(pc, table(PieceWeight<HangingWeight>)));
         value = _mm512_mask_add_epi32(value, bits(setsFrom, PrevBit), value,
                                       _mm512_permutexvar_epi32(pc, table(PieceWeight<PrevWeight>)));
 
@@ -475,16 +464,8 @@ sf_never_inline void MovePicker::generate_quiets() {
     threatByLesser[QUEEN] = threats[ROOK] | threatByLesser[ROOK];
     threatByLesser[KING]  = 0;
 
-    // Our pieces that stand badly: attacked and undefended, or attacked by the piece that has just
-    // moved.
-    Bitboard hanging = 0, attackedByPrev = 0;
-
-    for (Bitboard b = ours & ~pos.pieces(KING) & attacked; b;)
-    {
-        const Square s = pop_lsb(b);
-        if (!(pos.attackers_to(s) & ours))
-            hanging |= s;
-    }
+    // Our pieces that the piece that has just moved attacks
+    Bitboard attackedByPrev = 0;
 
     if (prevSq != SQ_NONE && (pos.pieces(~us) & prevSq))
         attackedByPrev = ours & Attacks::piece_attacks_bb(pos.piece_on(prevSq), prevSq, occupied);
@@ -496,10 +477,9 @@ sf_never_inline void MovePicker::generate_quiets() {
       &continuation_history(2)[none][SQ_A1],        &continuation_history(3)[none][SQ_A1],
       &continuation_history(4)[none][SQ_A1],        &continuation_history(6)[none][SQ_A1]};
 
-    // Bonus for a piece that is attacked by a lesser one, hangs or is attacked by the last move
+    // Bonus for a piece that is attacked by a lesser one or by the last move
     const auto standing = [&](PieceType pt, Square from) {
         return ScaledPieceValue<LesserWeight>[pt] * bool(threatByLesser[pt] & from)
-             + ScaledPieceValue<HangingWeight>[pt] * bool(hanging & from)
              + ScaledPieceValue<PrevWeight>[pt] * bool(attackedByPrev & from);
     };
 
@@ -521,7 +501,7 @@ sf_never_inline void MovePicker::generate_quiets() {
     const auto     push     = [&](Bitboard b) { return us == WHITE ? b << 8 : b >> 8; };
     const int      up       = pawn_push(us);
     const Bitboard pawns    = pos.pieces(us, PAWN) & (~pinned | file_bb(ksq));
-    const Bitboard special  = pawns & (hanging | attackedByPrev);
+    const Bitboard special  = pawns & attackedByPrev;
     const Bitboard checks   = pos.check_squares(PAWN);
     const Bitboard lastRank = us == WHITE ? Rank8BB : Rank1BB;
     const Bitboard single   = push(pawns) & ~occupied;
