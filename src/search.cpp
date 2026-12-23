@@ -1158,9 +1158,6 @@ Value Search::Worker::search(
           - divide<1024>((2790 * improving + 316 * opponentWorsening) * futilityMult)
           + divide<234075>(std::abs(correctionValue)) + 6;
 
-        // The static value errs in proportion to its size
-        futilityMargin += divide<1024>((std::min(std::abs(futilityEval), 1000) - 210) * 140);
-
         if (futilityEval - futilityMargin >= beta)
             return divide<1024>(702 * beta + 322 * futilityEval);
     }
