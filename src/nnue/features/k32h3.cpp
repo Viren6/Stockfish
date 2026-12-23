@@ -154,11 +154,11 @@ void K32H3::list_changed_rows(Color             perspective,
 #endif
 
 int K32H3::block(const Position& pos, Color perspective) {
-    return pos.count<QUEEN>(~perspective) ? 2 : bool(pos.pieces(ROOK, QUEEN));
+    return pos.net_block(perspective);
 }
 
 K32H3::BlockState K32H3::block_state(const Position& pos) {
-    return {u8(block(pos, WHITE)), u8(block(pos, BLACK))};
+    return pos.net_blocks();
 }
 
 bool K32H3::requires_refresh(const DiffType& diff,
