@@ -1385,7 +1385,7 @@ moves_loop:  // When in check, search starts here
                 if (history < -4346 * depth)
                     continue;
 
-                history += 2 * mainHistory[us][move.raw()];
+                history += divide<32>(69 * mainHistory[us][move.raw()]);
 
                 // (*Scaler): Generally, lower divisors scale well
                 lmrDepth += lmr_history(history, depth);
@@ -1566,10 +1566,9 @@ moves_loop:  // When in check, search starts here
             else
             {
                 ss->statScore =
-                  divide<1024>(1118
-                               * (2 * mainHistory[us][move.raw()]
-                                  + (*(ss - 1)->continuationHistory)[movedPiece][move.to_sq()]
-                                  + (*(ss - 2)->continuationHistory)[movedPiece][move.to_sq()]));
+                  divide<1024>(2236 * mainHistory[us][move.raw()]
+                               + 1160 * (*(ss - 1)->continuationHistory)[movedPiece][move.to_sq()]
+                               + 1082 * (*(ss - 2)->continuationHistory)[movedPiece][move.to_sq()]);
 
                 if (!is_decisive(alpha))
                     r += 3 * std::clamp(alpha - eval, -64, 96);
