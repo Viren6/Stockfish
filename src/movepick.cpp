@@ -60,9 +60,8 @@ enum Stages : i8 {
 namespace {
 
 // Weights of the order of quiet moves, used by both versions of the scoring below
-constexpr int LesserWeight       = 20;  // times the piece: attacked by a lesser piece
-constexpr int CheckBonus         = 16384;
-constexpr int LosingCheckPenalty = 30000;
+constexpr int LesserWeight = 20;  // times the piece: attacked by a lesser piece
+constexpr int CheckBonus   = 16384;
 
 constexpr int GoodQuietThreshold = -14000;
 constexpr int CaptureBonus       = 1 << 20;  // puts captures before all other evasions
@@ -385,7 +384,7 @@ sf_never_inline void MovePicker::generate_quiets() {
         value                = _mm512_mask_sub_epi32(value, into, value, weight);
         value                = _mm512_mask_add_epi32(value, outOf, value, weight);
 
-        // bonus for checks, penalty if they lose material
+        // bonus for checks that do not lose material
         const u32 giving =
           valid
           & _mm512_test_epi32_mask(byte(m, checks), _mm512_permutexvar_epi32(pc, table(CheckBit)));
@@ -398,8 +397,6 @@ sf_never_inline void MovePicker::generate_quiets() {
                 good |= u32(pos.see_ge(moves[i + k], -75)) << k;
             }
             value = _mm512_mask_add_epi32(value, u16(good), value, _mm512_set1_epi32(CheckBonus));
-            value = _mm512_mask_sub_epi32(value, u16(giving & ~good), value,
-                                          _mm512_set1_epi32(LosingCheckPenalty));
         }
 
         const __m512i number = _mm512_add_epi32(lanes, _mm512_set1_epi32(i));
@@ -446,10 +443,8 @@ sf_never_inline void MovePicker::generate_quiets() {
         return ScaledPieceValue<LesserWeight>[pt] * bool(threatByLesser[pt] & from);
     };
 
-    // Bonus for a check, penalty if it loses material
-    const auto check = [&](Move m) {
-        return pos.see_ge(m, -75) ? CheckBonus : -LosingCheckPenalty;
-    };
+    // Bonus for a check that does not lose material
+    const auto check = [&](Move m) { return pos.see_ge(m, -75) ? CheckBonus : 0; };
 
     // Number of the targets below a square
     const auto below = [](Bitboard targets, Square to) {
