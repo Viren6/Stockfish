@@ -1372,9 +1372,7 @@ moves_loop:  // When in check, search starts here
                 prefetch_entry(pos, move);
                 fetched = true;
 
-                int margin = 173 * depth + divide<1024>(captHist * 33);
-                if (ss->inCheck)
-                    margin = std::min(margin, 2048);
+                const int margin = 173 * depth + divide<1024>(captHist * 33);
                 if ((alpha >= VALUE_DRAW || pos.non_pawn_material(us) != PieceValue[movedPiece])
                     && !pos.see_ge(move, -margin))
                     continue;
