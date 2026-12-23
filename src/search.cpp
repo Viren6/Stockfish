@@ -1464,6 +1464,13 @@ moves_loop:  // When in check, search starts here
                 int tripleMargin = 70 + 267 * PvNode - 198 * !ttCapture + 79 * ss->ttPv - corrValAdj
                                  - (ss->ply > rootDepth) * 42;
 
+                // and with little material
+                if (pos.non_pawn_material() < 10000)
+                {
+                    doubleMargin -= 67;
+                    tripleMargin -= 78;
+                }
+
                 // Easier when the entry behind the hash move has refused a cut
                 doubleMargin -= 50 * (ss + 1)->ttHit;
                 tripleMargin -= 50 * (ss + 1)->ttHit;
