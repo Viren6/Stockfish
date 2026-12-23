@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """latin.py [--cores=0,1,2,3] [--rounds=32] [--bench="16 1 11"] [--out=runs.tsv] [--notice=TITLE] [--mixed] NAME=PROGRAM NAME=PROGRAM ..      (any machine with Python 3, nothing else)
-Speed of up to one program a core on a machine that belongs to others: all programs run at once, one a core, and move one core on every round (Latin square), so drift, slow cores and the load on the third cache are the same for all.
+Speed of up to one program a core on a shared machine: all programs run at once, one a core, and move one core on every round (Latin square), so drift, slow cores and the load on the third cache are the same for all.
 ln(nodes a second) = program + core + round + rest, once by the clock of the bench and once by the processor time (user + system less the start of the program is not taken off: use benches of 2 s and more). Prints every program against the FIRST one with its
 standard error, the size of the rest, both halves. rest above 2 %: throw the job away. Several jobs: pool the job means, their scatter is the honest error. Without taskset (macOS) the programs are not bound; the rounds still pair them. Nodes must be the same in every run of a program, and the same for all programs unless --mixed (master beside v4). --notice=TITLE prints the table once more as one line for GitHub."""
 import math, os, re, shutil, subprocess, sys, tempfile, time

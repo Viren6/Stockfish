@@ -1,5 +1,5 @@
 // A sampler that is loaded into a program (Linux: LD_PRELOAD, macOS: DYLD_INSERT_LIBRARIES) and writes where the program stood: PROF_OUT = file, first line "bias HEX" (load address less link address of the main program), then one
-// line "HEX count" for each address inside it and "x NAME count" for each function of a library. PROF_MODE=bias writes the bias only (the samples then come from perf). Used on machines of others to see where a chess program spends its time.
+// line "HEX count" for each address inside it and "x NAME count" for each function of a library. PROF_MODE=bias writes the bias only (the samples then come from perf). Shows where a chess program spends its time on a machine without perf.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <pthread.h>
