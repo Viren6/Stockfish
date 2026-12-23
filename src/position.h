@@ -53,6 +53,11 @@ struct alignas(64) StateInfo {
     u16    repWindow;
     Square epSquare;
 
+    // Layer stack of the network by side to move and piece-square block by perspective.
+    // Only captures and promotions change them.
+    std::array<u8, COLOR_NB> netStack;
+    std::array<u8, COLOR_NB> netBlock;
+
     // Recomputed by every move, but read together with the fields above
     Piece capturedPiece;
     int   repetition;
@@ -153,6 +158,10 @@ class Position {
     Key key() const;
     Key prefetch_key(Move m) const;
     Key material_key() const;
+    int net_stack() const;
+    int net_block(Color perspective) const;
+
+    const std::array<u8, COLOR_NB>& net_blocks() const;
     Key pawn_key() const;
     Key non_pawn_key(Color c) const;
 
@@ -186,6 +195,7 @@ class Position {
     void set_castling_right(Color c, Square rfrom);
     Key  compute_material_key() const;
     void set_state() const;
+    void set_material_info() const;
     void clear_extra_bitboards() const;
     void compute_check_info() const;
     void compute_threats() const;
@@ -377,6 +387,12 @@ inline Key Position::adjust_key50(Key k) const {
 inline Key Position::pawn_key() const { return st->pawnKey ^ sideToMove; }
 
 inline Key Position::material_key() const { return st->materialKey; }
+
+inline int Position::net_stack() const { return st->netStack[sideToMove]; }
+
+inline int Position::net_block(Color perspective) const { return st->netBlock[perspective]; }
+
+inline const std::array<u8, COLOR_NB>& Position::net_blocks() const { return st->netBlock; }
 
 inline Key Position::non_pawn_key(Color c) const { return st->nonPawnKey[c] ^ sideToMove; }
 
