@@ -813,10 +813,8 @@ void Search::Worker::do_move(
     prefetch(&(*(&ss - 3)->continuationCorrectionHistory)[pc][to]);
     prefetch(&(*(&ss - 5)->continuationCorrectionHistory)[pc][to]);
 
-    if (capture)
-        ss.captureEntry = &capture_entry(captureHistory, pos, move, pos.threats_by(ALL_PIECES));
-
-    ss.toAttacked = bool(pos.threats_by(ALL_PIECES) & to);
+    ss.captureEntry = &capture_entry(captureHistory, pos, move, pos.threats_by(ALL_PIECES));
+    ss.toAttacked   = bool(pos.threats_by(ALL_PIECES) & to);
 
     ++nodes;
 
@@ -892,7 +890,7 @@ Value Search::Worker::search(
     assert(!(PvNode && cutNode));
 
     // Check if we have an upcoming move that draws by repetition
-    if (!rootNode && alpha < VALUE_DRAW && pos.upcoming_repetition(ss->ply))
+    if (!rootNode && (pos.may_repeat() & (alpha < VALUE_DRAW)) && pos.upcoming_repetition(ss->ply))
     {
         alpha = value_draw(nodes);
         if (alpha >= beta)
@@ -1348,8 +1346,7 @@ moves_loop:  // When in check, search starts here
         {
             // Skip quiet moves if movecount exceeds our threshold
             // (moveCount >= (4 + depth * depth) / (3 - improving - ss->ttPv), without the division)
-            if ((moveCount + 1) * (3 - improving - ss->ttPv) > 4 + depth * depth)
-                mp.skip_quiet_moves();
+            mp.skip_quiet_moves((moveCount + 1) * (3 - improving - ss->ttPv) > 4 + depth * depth);
 
             // Reduced depth of the next LMR search
             int lmrDepth = newDepth - r / 1024;
@@ -1512,8 +1509,7 @@ moves_loop:  // When in check, search starts here
 
         u64 nodeCount = rootNode ? u64(nodes) : 0;
 
-        const int pawnHist =
-          capture ? 0 : int(sharedHistory.pawn_entry(pos)[movedPiece][move.to_sq()]);
+        const auto& pawnHist = sharedHistory.pawn_entry(pos)[movedPiece][move.to_sq()];
 
         // Step 17. Make the move
         do_move(pos, move, givesCheck, capture, *ss);
@@ -1536,30 +1532,32 @@ moves_loop:  // When in check, search starts here
             r -= moveCount * 70;
             r -= std::abs(correctionValue) / 25622;
 
+            // Many of the conditions below hold about every second time, and a jump that cannot be
+            // foretold takes longer than what it leaves out. So they are factors.
+
             // Increase reduction for cut nodes
-            if (cutNode)
-                r += (4267 + 1031 * !ttData.move) * std::clamp(49 - moveCount + depth, 0, 64) / 64;
+            r += cutNode
+               * ((4267 + 1031 * !ttData.move) * std::clamp(49 - moveCount + depth, 0, 64) / 64);
 
             // Increase reduction if ttMove is a capture
-            if (ttCapture)
-                r += 1057;
+            r += 1057 * ttCapture;
 
             // Increase reduction if next ply has a lot of fail high
-            if ((ss + 1)->cutoffCnt > 1)
-                r += 257 + 1061 * ((ss + 1)->cutoffCnt > 2) + 1154 * allNode;
+            const int cutoffs = (ss + 1)->cutoffCnt;
+            r += (257 + 1154 * allNode) * (cutoffs > 1) + 1061 * (cutoffs > 2);
 
             // For first picked move (ttMove) reduce reduction
-            else if (move == ttData.move)
-                r -= 1909;
+            r -= 1909 * ((move == ttData.move) & (cutoffs <= 1));
 
             // Increase reductions for no tt bound
-            if (ttData.bound == BOUND_NONE && !PvNode)
-                r = r * 5 / 4;
+            if (!PvNode)
+                r += (ttData.bound == BOUND_NONE) * (r / 4);
 
             if (capture)
                 ss->statScore =
                   (973 * int(PieceValue[pos.captured_piece()]) + 124 * *ss->captureEntry) / 128;
             else
+            {
                 ss->statScore =
                   1118
                   * (2 * mainHistory[us][ss->toAttacked][move.raw()]
@@ -1567,22 +1565,21 @@ moves_loop:  // When in check, search starts here
                      + (*(ss - 2)->continuationHistory)[movedPiece][move.to_sq()])
                   / 1024;
 
+                if (!is_decisive(alpha))
+                    r += 3 * std::clamp(alpha - eval, -64, 96);
+
+                // Decrease reduction for quiet moves that did well with this pawn structure
+                r -= 110 * (pawnHist - 750) / 1024;
+            }
+
             // Decrease/increase reduction for moves with a good/bad history
             r -= ss->statScore * 429 / 4096;
-
-            if (!capture && !is_decisive(alpha))
-                r += 3 * std::clamp(alpha - eval, -64, 96);
-
-            // Decrease reduction for quiet moves that did well with this pawn structure
-            if (!capture)
-                r -= 110 * (pawnHist - 750) / 1024;
 
             // Reduce less with many pieces on the board
             r -= 30 * (pos.count<ALL_PIECES>() - 17);
 
             // Scale up reductions for expected ALL nodes
-            if (allNode)
-                r += all_node_reduction(r, depth);
+            r += allNode * all_node_reduction(r, depth);
 
             // When seeking a mate, reduce non-checking moves more and checking moves less
             if (seekMate && r > 0)
@@ -1842,7 +1839,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
     assert(PvNode || (alpha == beta - 1));
 
     // Check if we have an upcoming move that draws by repetition
-    if (alpha < VALUE_DRAW && pos.upcoming_repetition(ss->ply))
+    if ((pos.may_repeat() & (alpha < VALUE_DRAW)) && pos.upcoming_repetition(ss->ply))
     {
         alpha = value_draw(nodes);
         if (alpha >= beta)
@@ -2183,8 +2180,7 @@ void update_continuation_histories(Stack* ss, Piece pc, Square to, int bonus) {
         if ((ss - i)->currentMove.is_ok())
         {
             auto& historyEntry = (*(ss - i)->continuationHistory)[pc][to];
-            if (historyEntry > 0)
-                positiveCount++;
+            positiveCount += historyEntry > 0;
 
             int multiplier = CMHCMultipliers[positiveCount];
             historyEntry << bonus * weight * multiplier / 65536 + 73 * (i < 2);
