@@ -486,6 +486,7 @@ bool Search::Worker::iterative_deepening() {
 
     int  searchAgainCounter = 0;
     u64  totalEffort        = 0;
+    u64  averagedAt         = 0;
     bool uciPvSent          = false;
 
     lowPlyHistory.fill(105);
@@ -502,6 +503,13 @@ bool Search::Worker::iterative_deepening() {
 
         // The OS may have moved a thread that is not bound to another node
         localNetwork = &network.nearest(numaAccessToken, false);
+
+        // The main thread takes over what all have learned
+        if (mainThread && threads.size() > 1 && nodes >= averagedAt + 20000)
+        {
+            average_histories();
+            averagedAt = nodes;
+        }
 
         // Do not tune these values. They are not intended for playing strength.
         int seekMateThreshold = 750 + 220000 / (rootDepth * rootDepth);
@@ -745,6 +753,40 @@ bool Search::Worker::iterative_deepening() {
     }
 
     return uciPvSent;
+}
+
+// The main and the capture history of this thread become the mean of those of all threads. The others
+// write while we read, any of their values will do.
+void Search::Worker::average_histories() {
+    const int  count   = int(threads.size());
+    const auto average = [&](const auto entries, const usize size) {
+        constexpr usize Block = 512;
+
+        for (usize i = 0; i < size; i += Block)
+        {
+            int         sum[Block] = {};
+            const usize many       = std::min(Block, size - i);
+
+            for (auto&& th : threads)
+            {
+                const auto* theirs = entries(*th->worker) + i;
+                for (usize j = 0; j < many; ++j)
+                    sum[j] += theirs[j];
+            }
+
+            auto* own = entries(*this) + i;
+            for (usize j = 0; j < many; ++j)
+                own[j] = i16((sum[j] * (65536 / count) + 32768) >> 16);
+        }
+    };
+
+    // Quiet moves, then promotions and en passant, then castling: no other number is a move
+    for (Color c : {WHITE, BLACK})
+        for (auto [from, size] : {std::pair<usize, usize>{0, 4096}, {16384, 20480}, {49152, 4096}})
+            average([c, first = from](Worker& w) { return &w.mainHistory[c][first]; }, size);
+
+    average([](Worker& w) { return &w.captureHistory[NO_PIECE][0][0][0]; },
+            sizeof(CapturePieceToHistory) / sizeof(CaptureHistoryEntry));
 }
 
 void Search::Worker::search_aspiration_window(Stack* ss, usize multiPV, int searchAgainCounter) {
