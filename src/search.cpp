@@ -1181,7 +1181,7 @@ Value Search::Worker::search(
     nullNode = cutNode;
     nullOver = !nullNode ? 0
                          : ss->staticEval + 50 * ss->priorNMPFailHigh
-                             - (beta + (368 - 14 * depth - 46 * improving) + 22 + depth);
+                             - (beta + (368 - 14 * depth - 46 * improving));
     if (nullNode && (ss - 1)->currentMove != Move::null() && nullOver >= 0 && !excludedMove
         && pos.non_pawn_material(us) && ss->ply >= nmpMinPly && beta >= -2028)
     {
@@ -1225,6 +1225,8 @@ Value Search::Worker::search(
                 return nullValue;
             }
         }
+        else if (cutNode && depth >= 2 && nullValue >= beta - 57)
+            depth -= 1;
     }
 
     improving |= ss->staticEval >= beta;
