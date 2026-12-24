@@ -132,6 +132,7 @@ struct alignas(64) Stack {
     bool                      ttPv;
     bool                      ttHit;
     bool                      followPV;
+    bool                      bestFromTheBack;
     bool                      singular;
 };
 
