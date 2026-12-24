@@ -1178,14 +1178,14 @@ Value Search::Worker::search(
 
     // Step 10. Null move search with verification search
     // The more the static evaluation has gained since our last move, the earlier it comes
-    if (cutNode
-        && ss->staticEval + 50 * ss->priorNMPFailHigh
-             >= beta - 13 * depth - 46 * improving + 390
-                  - (is_valid((ss - 2)->staticEval)
-                       ? divide<1024>(
-                           94 * std::clamp(ss->staticEval - (ss - 2)->staticEval, -400, 400))
-                       : 0)
-        && !excludedMove && pos.non_pawn_material(us) && ss->ply >= nmpMinPly && beta >= -2028)
+    bool nullNode;
+    int  nullOver;
+    nullNode = cutNode;
+    nullOver = !nullNode ? 0
+                         : ss->staticEval + 50 * ss->priorNMPFailHigh
+                             - (beta + (368 - 14 * depth - 46 * improving) + 22 + depth);
+    if (nullNode && (ss - 1)->currentMove != Move::null() && nullOver >= 0 && !excludedMove
+        && pos.non_pawn_material(us) && ss->ply >= nmpMinPly && beta >= -2028)
     {
         assert((ss - 1)->currentMove != Move::null());
 
