@@ -1,0 +1,45 @@
+# What is it worth on Windows to keep the hash table, the histories and the net in blocks of 64 KB that lie together in physical memory? One program with a switch, four ways to ask for memory in turns on every processor.
+# Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself after about 19 minutes. Three machines, because only AMD's processors are expected to gain and GitHub gives one or the other.
+name: pages
+on:
+  push:
+    branches: [ speedtest ]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  race:
+    name: Windows ${{ matrix.n }}
+    runs-on: windows-2025
+    timeout-minutes: 21
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [ 1, 2, 3 ]
+    steps:
+      - name: Clock
+        shell: bash
+        run: |
+          echo "T0=$(date +%s)" >> "$GITHUB_ENV"
+          git config --global core.autocrlf false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { path: tool, persist-credentials: false }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { path: base, ref: 74fe2af2be30d9fdad5e223023a95f2f2b941282, persist-credentials: false }
+      - name: Compiler
+        uses: msys2/setup-msys2@e9898307ac31d1a803454791be09ab9973336e1c # v2.31.1
+        with: { msystem: mingw64, install: mingw-w64-x86_64-gcc make git patch }
+      - name: Build
+        shell: msys2 {0}
+        run: |
+          sed -i 's/\r$//' tool/windows/pages.diff base/src/memory.cpp base/src/shm.h
+          patch -p1 -d base < tool/windows/pages.diff
+          g++ -std=c++17 -O2 -static -o probe.exe tool/windows/probe.cpp
+          cd base/src && make net > /dev/null 2>&1
+          make -j4 profile-build ARCH=x86-64-bmi2 COMP=mingw > ../build.log 2>&1 || { tail -40 ../build.log; exit 1; }
+      - name: Measure
+        shell: bash
+        run: python tool/windows/pages.py base/src/stockfish.exe probe.exe LIMIT=1080 ID=${{ matrix.n }}

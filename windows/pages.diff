@@ -1,0 +1,80 @@
+--- a/src/memory.cpp
++++ b/src/memory.cpp
+@@ -114,10 +114,41 @@
+       []() { return (void*) nullptr; });
+ }
+ 
++// For measurements: PAGES=64 asks for blocks of 64 KB that are contiguous in physical memory,
++// which Windows 11 and Windows Server 2022 give without any privilege. Older versions refuse.
++static void* aligned_64k_pages_alloc_windows(usize allocSize) {
++
++    using VirtualAlloc2_t = PVOID(WINAPI*)(HANDLE, PVOID, SIZE_T, ULONG, ULONG, void*, ULONG);
++
++    constexpr usize blockSize   = 64 * 1024;
++    constexpr ULONG mem64KPages = 0x20400000;  // MEM_64K_PAGES, unknown to older headers
++
++    const char*   wish        = std::getenv("PAGES");
++    const HMODULE hKernelBase = GetModuleHandle(TEXT("kernelbase.dll"));
++    if (!wish || std::atoi(wish) != 64 || !hKernelBase)
++        return nullptr;
++
++    const auto VirtualAlloc2_f =
++      VirtualAlloc2_t((void (*)()) GetProcAddress(hKernelBase, "VirtualAlloc2"));
++    if (!VirtualAlloc2_f)
++        return nullptr;
++
++    allocSize = (allocSize + blockSize - 1) & ~usize(blockSize - 1);
++    void* mem = VirtualAlloc2_f(GetCurrentProcess(), nullptr, allocSize,
++                                MEM_RESERVE | MEM_COMMIT | mem64KPages, PAGE_READWRITE, nullptr, 0);
++    std::cerr << "memory of " << allocSize << " bytes in blocks of 64 KB: "
++              << (mem ? "yes" : "refused") << std::endl;
++    return mem;
++}
++
+ void* aligned_large_pages_alloc_with_hint(usize allocSize, bool) {
+ 
+     // Try to allocate large pages
+     void* mem = aligned_large_pages_alloc_windows(allocSize);
++    if (mem)
++        std::cerr << "memory of " << allocSize << " bytes in large pages: yes" << std::endl;
++    else
++        mem = aligned_64k_pages_alloc_windows(allocSize);
+ 
+     // Fall back to regular, page-aligned, allocation if necessary
+     if (!mem)
+--- a/src/shm.h
++++ b/src/shm.h
+@@ -203,7 +203,11 @@
+     SharedMemoryBackend(const std::string& shm_name, InitFunc&& init) :
+         status(Status::NotInitialized) {
+ 
+-        initialize(shm_name, std::forward<InitFunc>(init));
++        // For measurements: NET=own keeps the net in the memory of the process
++        const char* wish = std::getenv("NET");
++        if (!wish || std::string(wish) != "own")
++            initialize(shm_name + (std::getenv("NETNAME") ? std::getenv("NETNAME") : ""),
++                       std::forward<InitFunc>(init));
+     }
+ 
+     bool is_valid() const { return status == Status::Success; }
+@@ -294,6 +298,20 @@
+           },
+           []() { return (void*) nullptr; });
+ 
++        // For measurements: NET=64 asks for a section in blocks of 64 KB
++        const char* wish = std::getenv("NET");
++        if (!hMapFile && wish && std::atoi(wish) == 64)
++        {
++            constexpr DWORD sec64KPages = 0x00080000;  // SEC_64K_PAGES, unknown to older headers
++
++            hMapFile = CreateFileMappingA(
++              INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE | SEC_COMMIT | sec64KPages, 0,
++              static_cast<DWORD>((total_size + 65535) & ~usize(65535)), shm_name.c_str());
++            std::cerr << "net in blocks of 64 KB: "
++                      << (hMapFile ? "yes" : "refused, error " + std::to_string(GetLastError()))
++                      << std::endl;
++        }
++
+         // Fallback to normal allocation if no large pages available.
+         if (!hMapFile)
+         {
