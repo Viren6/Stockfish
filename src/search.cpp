@@ -495,6 +495,14 @@ bool Search::Worker::iterative_deepening() {
         for (int i = 0; i < UINT_16_HISTORY_SIZE; i++)
             mainHistory[c][i] = mainHistory[c][i] * 720 / 1024;
 
+    // Some helpers begin every search without habits: they look early at moves that the others put last
+    if (threads.size() > 1 && threadIdx && threadIdx + 4 >= threads.size())
+    {
+        mainHistory.fill(-5);
+        captureHistory.fill(-731);
+        ttMoveHistory = -40;
+    }
+
     // Iterative deepening loop until requested to stop or the target depth is reached
     while (rootDepth + 1 < MAX_PLY && !threads.stop
            && !(limits.depth && mainThread && rootDepth >= limits.depth))
