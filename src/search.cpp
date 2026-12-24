@@ -1567,7 +1567,8 @@ moves_loop:  // When in check, search starts here
             r += (257 + 1154 * allNode) * (cutoffs > 1) + 1061 * (cutoffs > 2);
 
             // For first picked move (ttMove) reduce reduction
-            r -= 1909 * (move == ttData.move);
+            if (move == ttData.move && (ss + 1)->cutoffCnt <= 1)
+                r = r - 1909;
 
             // Increase reductions for no tt bound
             if (!PvNode)
