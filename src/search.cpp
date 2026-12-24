@@ -967,7 +967,6 @@ Value Search::Worker::search(
     (ss - 1)->reduction = 0;
     ss->statScore       = 0;
     (ss + 2)->cutoffCnt = 0;
-    (ss + 1)->ttHit     = false;
     (ss + 1)->priorNMPFailHigh = 0;
     ss->evalRecord             = VALUE_NONE;
 
@@ -1077,7 +1076,6 @@ Value Search::Worker::search(
                 {
                     auto [ttHitNext, ttDataNext, ttWriterNext] =
                       tt.probe(pos.key_after(ttData.move));
-                    (ss + 1)->ttHit = true;
 
                     // Check that the ttValue after the tt move would also trigger a cutoff
                     if (!is_valid(ttDataNext.value))
@@ -1464,22 +1462,13 @@ moves_loop:  // When in check, search starts here
 
             if (value < singularBeta)
             {
-                int corrValAdj   = divide<201447>(std::abs(correctionValue));
-                int doubleMargin = -2 + 191 * PvNode - 161 * !ttCapture - corrValAdj
-                                 - divide<32768>(383 * ttMoveHistory) - (ss->ply > rootDepth) * 37;
+                int        corrValAdj   = divide<201447>(std::abs(correctionValue));
+                const bool bare         = pos.non_pawn_material() < 10000;
+                int        doubleMargin = -2 + 191 * PvNode - 161 * !ttCapture - corrValAdj
+                                 - divide<32768>(383 * ttMoveHistory) - (ss->ply > rootDepth) * 37
+                                 - 67 * bare;
                 int tripleMargin = 70 + 267 * PvNode - 198 * !ttCapture + 79 * ss->ttPv - corrValAdj
-                                 - (ss->ply > rootDepth) * 42;
-
-                // and with little material
-                if (pos.non_pawn_material() < 10000)
-                {
-                    doubleMargin -= 67;
-                    tripleMargin -= 78;
-                }
-
-                // Easier when the entry behind the hash move has refused a cut
-                doubleMargin -= 50 * (ss + 1)->ttHit;
-                tripleMargin -= 50 * (ss + 1)->ttHit;
+                                 - (ss->ply > rootDepth) * 42 - 78 * bare;
 
                 // Compare the size of the singular search tree with size expected for
                 // this depth, normalized by the typical spread at that depth.
