@@ -1876,7 +1876,7 @@ moves_loop:  // When in check, search starts here
         bonusScale += 200 * ((ss - 1)->moveCount > 8);
         bonusScale += 152 * (!ss->inCheck && bestValue <= ss->staticEval - 111);
         bonusScale += 153 * (!(ss - 1)->inCheck && bestValue <= -(ss - 1)->staticEval - 64);
-        constexpr int offset[8] = {0, 29, -27, 6, 20, 77, -37, 24};
+        static constexpr int offset[8] = {0, 29, -27, 6, 20, 77, -37, 24};
         bonusScale +=
           offset[((ss - 1)->moveCount > 8) + 2 * (!ss->inCheck && bestValue <= ss->staticEval - 111)
                  + 4 * (!(ss - 1)->inCheck && bestValue <= -(ss - 1)->staticEval - 64)];
