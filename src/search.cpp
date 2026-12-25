@@ -1625,7 +1625,6 @@ moves_loop:  // When in check, search starts here
             r -= divide<4096>(ss->statScore * 429);
             if (ttData.bound == BOUND_LOWER)
                 r -= 700;
-            r += -30 * (int(pos.count<ALL_PIECES>()) - 17);
 
             // Scale up reductions for expected ALL nodes
             r += allNode * all_node_reduction(r, depth);
