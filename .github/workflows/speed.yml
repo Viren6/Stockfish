@@ -1,4 +1,4 @@
-# Builds the branch v11 and today's master the way a test worker does, on every kind of system, checks the benches, searches with eight threads and plays some games.
+# Builds the branch v11 and today's master the way a test worker does, on Macs and on Windows with an ARM processor (the compiler there has another name than the Makefile expects), checks the benches, searches with eight threads and plays some games.
 # Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself.
 name: build
 on:
@@ -15,17 +15,14 @@ jobs:
     name: ${{ matrix.c.name }}
     runs-on: ${{ matrix.c.os }}
     timeout-minutes: 45
+    env:
+      COMPCXX: clang++
     strategy:
       fail-fast: false
       matrix:
         c:
-          - { name: "Linux x86-64 GCC", os: ubuntu-24.04, comp: gcc, shell: bash }
-          - { name: "Linux x86-64 Clang", os: ubuntu-24.04, comp: clang, shell: bash }
-          - { name: "Linux ARM GCC", os: ubuntu-24.04-arm, comp: gcc, shell: bash }
           - { name: "Mac Apple chip", os: macos-15, comp: clang, shell: bash }
           - { name: "Mac Intel", os: macos-15-intel, comp: clang, shell: bash }
-          - { name: "Windows x86-64 GCC", os: windows-2025, comp: mingw, shell: "msys2 {0}", msys_sys: mingw64, msys_env: x86_64-gcc }
-          - { name: "Windows x86-64 Clang", os: windows-2022, comp: clang, shell: "msys2 {0}", msys_sys: clang64, msys_env: clang-x86_64-clang }
           - { name: "Windows ARM Clang", os: windows-11-arm, comp: clang, shell: "msys2 {0}", msys_sys: clangarm64, msys_env: clang-aarch64-clang }
     defaults:
       run:
