@@ -353,11 +353,7 @@ sf_never_inline void MovePicker::generate_and_score() {
         else if (pos.capture_stage(m))
             value = PieceValue[capturedPiece] + CaptureBonus;
         else
-        {
-            const Piece pc = pos.moved_piece(m);
-            value          = 2 * (*mainHist)[m.raw()] + 2 * sharedHistory->pawn_entry(pos)[pc][to]
-                  + (*ch0)[pc][to];
-        }
+            value = (*mainHist)[m.raw()] + (*ch0)[pos.moved_piece(m)][to];
 
         keys[i] = KeyScale * value - i;
         best    = std::max(best, keys[i]);
