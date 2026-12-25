@@ -1607,10 +1607,6 @@ moves_loop:  // When in check, search starts here
             if (move == ttData.move && cutoffs <= 1)
                 r -= 1909;
 
-            // Increase reductions for no tt bound
-            if (!PvNode)
-                r += (ttData.bound == BOUND_NONE) * divide<4>(r);
-
             if (capture)
                 ss->statScore = divide<128>(973 * int(PieceValue[pos.captured_piece()])
                                             + 124 * *ss->captureEntry);
