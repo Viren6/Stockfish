@@ -308,6 +308,7 @@ void ThreadPool::start_thinking(const OptionsMap&  options,
     main_manager()->ponder                 = limits.ponderMode;
 
     increaseDepth = true;
+    currentNet    = 0;
 
     Search::RootMoves rootMoves;
 
