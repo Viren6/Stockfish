@@ -1,4 +1,4 @@
-# Speed with several threads on Macs and ARM machines: version 11 with its four networks and with the first one alone, against master. Every machine builds the programs itself.
+# Speed with several threads on Macs: version 11 with its four networks and with the first one alone, against master. Every machine builds the programs itself.
 # Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself after about 15 minutes.
 name: speed
 on:
@@ -21,7 +21,6 @@ jobs:
         c:
           - { os: macos-15, comp: clang }
           - { os: macos-26, comp: clang }
-          - { os: ubuntu-24.04-arm, comp: gcc }
         n: [ 1, 2 ]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
