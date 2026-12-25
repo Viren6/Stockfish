@@ -392,6 +392,8 @@ class Worker {
     }
 
     TimePoint elapsed() const;
+    bool      aborted() const;
+    void      look_for_better_move();
 
     Value evaluate(const Position&);
     void  change_network(int net);
@@ -402,6 +404,21 @@ class Worker {
     TranspositionTable& tt;
     usize               threadIdx;
     int                 currentNet = 0;
+
+    // PV nodes on the way to this one whose first move this thread is still searching, from four
+    // threads on. If another thread proves a better move there, the node at restartPly begins anew
+    // with it.
+    struct OpenNode {
+        Key   key;
+        Value alpha;
+        Depth depth;
+        Move  move;
+        int   ply;
+    };
+    int      openCount = 0, restartPly = 0;
+    bool     restarted = false;
+    u64      nextLook  = 0;
+    OpenNode openNodes[MAX_PLY];
 
     // The main thread has a SearchManager, the others have a nullptr
     std::unique_ptr<SearchManager> manager;
