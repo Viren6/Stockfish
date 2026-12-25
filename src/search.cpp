@@ -2345,7 +2345,7 @@ void update_continuation_histories(
       {{1, 511}, {2, 345}, {3, 151}, {4, 257}, {6, 203}}};
 
     // Multipliers for positive history consistency
-    static constexpr int CMHCMultipliers[] = {83, 91, 111, 110, 130, 131};
+    static constexpr int CMHCMultipliers[] = {95, 98, 113, 108, 123, 119};
     int                  positiveCount     = 0;
 
 #ifdef USE_AVX2
