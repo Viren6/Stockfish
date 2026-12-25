@@ -1,6 +1,6 @@
-# Builds the branch v11 and today's master the way a test worker does, on Macs and on Windows with an ARM processor (the compiler there has another name than the Makefile expects), checks the benches, searches with eight threads and plays some games.
-# Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself.
-name: build
+# Speed of some versions of the engine on today's servers: every machine builds them itself, as a test worker does, and lets them take turns.
+# Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself after about 18 minutes.
+name: speed
 on:
   push:
     branches: [ speedtest ]
@@ -11,40 +11,19 @@ concurrency:
   group: speed
   cancel-in-progress: true
 jobs:
-  check:
-    name: ${{ matrix.c.name }}
-    runs-on: ${{ matrix.c.os }}
-    timeout-minutes: 45
-    env:
-      COMPCXX: clang++
+  machine:
+    name: machine ${{ matrix.n }} ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        c:
-          - { name: "Mac Apple chip", os: macos-15, comp: clang, shell: bash }
-          - { name: "Mac Intel", os: macos-15-intel, comp: clang, shell: bash }
-          - { name: "Windows ARM Clang", os: windows-11-arm, comp: clang, shell: "msys2 {0}", msys_sys: clangarm64, msys_env: clang-aarch64-clang }
-    defaults:
-      run:
-        shell: ${{ matrix.c.shell }}
+        os: [ ubuntu-24.04, ubuntu-26.04 ]
+        n: [ 1, 2, 3, 4, 5 ]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with: { path: tool, persist-credentials: false }
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with: { path: new, ref: 4640f8beb90be45e19fc40c24894f0b448948858, persist-credentials: false }
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with: { path: base, repository: official-stockfish/Stockfish, ref: 081a29c11188417690398143f650d58d10aa2cf4, persist-credentials: false }
-      - name: Tools on Windows
-        if: runner.os == 'Windows'
-        uses: msys2/setup-msys2@e9898307ac31d1a803454791be09ab9973336e1c # v2.31.1
-        with:
-          msystem: ${{ matrix.c.msys_sys }}
-          install: mingw-w64-${{ matrix.c.msys_env }} make git
-      - name: Profile tools for clang on Linux
-        if: runner.os == 'Linux' && matrix.c.comp == 'clang'
-        run: sudo apt-get update -q > /dev/null && sudo apt-get install -y -q clang lld llvm > /dev/null
-      - name: Build, bench, search
-        run: bash tool/check.sh build ${{ matrix.c.comp }}
-      - name: Games
-        if: always()
-        run: bash tool/check.sh games ${{ matrix.c.comp }}
+        with: { path: tree, ref: v11, fetch-depth: 0, persist-credentials: false }
+      - name: Build and race
+        run: python3 tool/versions.py tree LIMIT=1000 SMP=260 JOB=${{ matrix.n }}
