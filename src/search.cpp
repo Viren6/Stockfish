@@ -519,7 +519,6 @@ bool Search::Worker::iterative_deepening() {
 
     int  searchAgainCounter = 0;
     u64  totalEffort        = 0;
-    u64  averagedAt         = 0;
     bool uciPvSent          = false;
 
     lowPlyHistory.fill(105);
@@ -527,14 +526,6 @@ bool Search::Worker::iterative_deepening() {
     for (Color c : {WHITE, BLACK})
         for (int i = 0; i < UINT_16_HISTORY_SIZE; i++)
             mainHistory[c][i] = mainHistory[c][i] * 720 / 1024;
-
-    // Some helpers begin every search without habits: they look early at moves that the others put last
-    if (threads.size() > 1 && threadIdx && threadIdx + 4 >= threads.size())
-    {
-        mainHistory.fill(-5);
-        captureHistory.fill(-731);
-        ttMoveHistory = -40;
-    }
 
     // Iterative deepening loop until requested to stop or the target depth is reached
     while (rootDepth + 1 < MAX_PLY && !threads.stop
@@ -547,13 +538,6 @@ bool Search::Worker::iterative_deepening() {
         for (int i = 7; i > 0; --i)
             (ss - i)->continuationHistory =
               &(*continuationHistory)[0][0][NO_PIECE][0];  // Use as a sentinel
-
-        // The main thread takes over what all have learned
-        if (mainThread && threads.size() > 1 && nodes >= averagedAt + 20000)
-        {
-            average_histories();
-            averagedAt = nodes;
-        }
 
         // Do not tune these values. They are not intended for playing strength.
         int seekMateThreshold = 750 + 220000 / (rootDepth * rootDepth);
@@ -797,40 +781,6 @@ bool Search::Worker::iterative_deepening() {
     }
 
     return uciPvSent;
-}
-
-// The main and the capture history of this thread become the mean of those of all threads. The others
-// write while we read, any of their values will do.
-void Search::Worker::average_histories() {
-    const int  count   = int(threads.size());
-    const auto average = [&](const auto entries, const usize size) {
-        constexpr usize Block = 512;
-
-        for (usize i = 0; i < size; i += Block)
-        {
-            int         sum[Block] = {};
-            const usize many       = std::min(Block, size - i);
-
-            for (auto&& th : threads)
-            {
-                const auto* theirs = entries(*th->worker) + i;
-                for (usize j = 0; j < many; ++j)
-                    sum[j] += theirs[j];
-            }
-
-            auto* own = entries(*this) + i;
-            for (usize j = 0; j < many; ++j)
-                own[j] = i16((sum[j] * (65536 / count) + 32768) >> 16);
-        }
-    };
-
-    // Quiet moves, then promotions and en passant, then castling: no other number is a move
-    for (Color c : {WHITE, BLACK})
-        for (auto [from, size] : {std::pair<usize, usize>{0, 4096}, {16384, 20480}, {49152, 4096}})
-            average([c, first = from](Worker& w) { return &w.mainHistory[c][first]; }, size);
-
-    average([](Worker& w) { return &w.captureHistory[NO_PIECE][0][0][0]; },
-            sizeof(CapturePieceToHistory) / sizeof(CaptureHistoryEntry));
 }
 
 void Search::Worker::search_aspiration_window(Stack* ss, usize multiPV, int searchAgainCounter) {
