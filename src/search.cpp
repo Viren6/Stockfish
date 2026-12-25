@@ -141,10 +141,10 @@ int correction_value(const Worker& w, const Position& pos, const Stack* const ss
       m.is_ok()
           ? 8335 * (*(ss - 2)->continuationCorrectionHistory)[pos.piece_on(m.to_sq())][m.to_sq()]
             + 8337 * (*(ss - 4)->continuationCorrectionHistory)[pos.piece_on(m.to_sq())][m.to_sq()]
-            + 6555 * (*(ss - 6)->continuationCorrectionHistory)[pos.piece_on(m.to_sq())][m.to_sq()]
+            + 6237 * (*(ss - 6)->continuationCorrectionHistory)[pos.piece_on(m.to_sq())][m.to_sq()]
           : 76511;
 
-    return 16238 * pcv + 9650 * micv + 14261 * (wnpcv + bnpcv) + cntcv;
+    return 14120 * pcv + 9650 * micv + 12401 * (wnpcv + bnpcv) + cntcv;
 }
 
 // Add correctionHistory value to raw staticEval and guarantee evaluation
@@ -165,7 +165,7 @@ void update_correction_history(const Position& pos,
                                const int       bonus) {
     const Move m = (ss - 1)->currentMove;
 
-    constexpr int nonPawnWeight = 192;
+    constexpr int nonPawnWeight = 179;
     auto&         shared        = workerThread.sharedHistory;
 
     shared.pawn_correction_entry(pos).pawn[bool(pos.pieces(QUEEN))] << bonus;
@@ -179,7 +179,7 @@ void update_correction_history(const Position& pos,
         const Piece  pc = pos.piece_on(to);
         (*(ss - 2)->continuationCorrectionHistory)[pc][to] << divide<128>(bonus * 124);
         (*(ss - 4)->continuationCorrectionHistory)[pc][to] << divide<128>(bonus * 70);
-        (*(ss - 6)->continuationCorrectionHistory)[pc][to] << divide<128>(bonus * 35);
+        (*(ss - 6)->continuationCorrectionHistory)[pc][to] << divide<128>(bonus * 32);
     }
 }
 
@@ -1899,7 +1899,7 @@ moves_loop:  // When in check, search starts here
         && !(bestMove && pos.capture(bestMove) && pos.see_ge(bestMove, 0)))
     {
         auto bonus =
-          std::clamp(divide<256>(int(bestValue - ss->staticEval) * depth * (bestMove ? 23 : 38)),
+          std::clamp(divide<128>(int(bestValue - ss->staticEval) * depth * (bestMove ? 12 : 19)),
                      -CORRECTION_HISTORY_LIMIT / 4, CORRECTION_HISTORY_LIMIT / 4);
         update_correction_history(pos, ss, *this, divide<1024>(1057 * bonus));
     }
