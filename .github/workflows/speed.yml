@@ -1,5 +1,5 @@
-# Speed of some versions of the engine on today's servers: every machine builds them itself, as a test worker does, and lets them take turns.
-# Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself after about 18 minutes.
+# Speed of some versions of the engine on ARM machines, Macs and today's servers: every machine builds them itself, as a test worker does, and lets them take turns.
+# Starts when the branch speedtest is pushed, or by hand. Reads only, needs no secrets, ends by itself after about 20 minutes.
 name: speed
 on:
   push:
@@ -12,18 +12,23 @@ concurrency:
   cancel-in-progress: true
 jobs:
   machine:
-    name: machine ${{ matrix.n }} ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    name: machine ${{ matrix.n }} ${{ matrix.c.os }}
+    runs-on: ${{ matrix.c.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-24.04, ubuntu-26.04 ]
-        n: [ 1, 2, 3, 4, 5 ]
+        c:
+          - { os: macos-15, comp: clang, more: "LIMIT=1150 SMP=400 HASH=16", only: "master of 25 December,6cf6d60c,v11" }
+          - { os: macos-26, comp: clang, more: "LIMIT=1150 SMP=400 HASH=16", only: "master of 25 December,6cf6d60c,v11" }
+          - { os: ubuntu-24.04-arm, comp: gcc, more: "LIMIT=1000 SMP=400", only: "master of 25 December,17577227,6cf6d60c,v11" }
+          - { os: ubuntu-24.04, comp: gcc, more: "LIMIT=1000 SMP=500", only: "master of 25 December,17577227,6cf6d60c,v11" }
+          - { os: ubuntu-26.04, comp: gcc, more: "LIMIT=1000 SMP=500", only: "master of 25 December,17577227,6cf6d60c,v11" }
+        n: [ 1, 2 ]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with: { path: tool, persist-credentials: false }
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with: { path: tree, ref: v11, fetch-depth: 0, persist-credentials: false }
       - name: Build and race
-        run: python3 tool/versions.py tree LIMIT=1000 SMP=260 JOB=${{ matrix.n }}
+        run: python3 tool/versions.py tree JOB=${{ matrix.n }} COMP=${{ matrix.c.comp }} ${{ matrix.c.more }} "ONLY=${{ matrix.c.only }}"
