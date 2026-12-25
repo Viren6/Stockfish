@@ -1075,8 +1075,8 @@ Value Search::Worker::search(
     // Hindsight adjustment of reductions based on static evaluation difference
     // The deeper the parent reduced the move, the more its reduced search can
     // distort this node, so the compensation grows with the size of the reduction.
-    if (priorReduction >= (depth < 10 ? 1 : 2) && !opponentWorsening)
-        depth += std::clamp(divide<3>(priorReduction), 1, 2);
+    if (priorReduction >= 3 && !opponentWorsening)
+        depth += std::min(divide<3>(priorReduction), 2);
     if (priorReduction >= 2 && depth >= 2 && staticEvalDiff > 166)
         depth -= 1 + (priorReduction <= 3 && depth >= 3 && staticEvalDiff > 375);
 
