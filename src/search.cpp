@@ -615,8 +615,7 @@ bool Search::Worker::iterative_deepening() {
                 break;
         }
 
-        const bool forgottenMate = lastBestMoveScore != -VALUE_INFINITE
-                                && is_mate_or_mated(lastBestMoveScore)
+        const bool forgottenMate = is_mate_or_mated(lastBestMoveScore)
                                 && (std::abs(rootMoves[0].score) < std::abs(lastBestMoveScore)
                                     || rootMoves[0].is_inexact());
 
@@ -764,8 +763,7 @@ bool Search::Worker::iterative_deepening() {
             // Make sure we do not show an exact and too short mated-in score
             if (rm.score == -VALUE_INFINITE)
             {
-                if (rm.previousScore != -VALUE_INFINITE && is_loss(rm.previousScore)
-                    && rm.previousScore < bestScore)
+                if (is_loss(rm.previousScore) && rm.previousScore < bestScore)
                 {
                     rm.score = rm.uciScore = rm.previousScore;
                     rm.pv                  = rm.previousPV;
@@ -1209,7 +1207,7 @@ Value Search::Worker::search(
             if (bound == BOUND_EXACT || (bound == BOUND_LOWER ? tbValue >= beta : tbValue <= alpha))
             {
                 ttWriter.write(posKey, value_to_tt(tbValue, ss->ply), ss->ttPv, bound,
-                               std::min(MAX_PLY - 1, depth + 6), Move::none(), VALUE_NONE,
+                               std::min(MAX_PLY - 1, depth + 6), Move::none(), unadjustedStaticEval,
                                tt.generation());
 
                 return tbValue;
@@ -1330,7 +1328,8 @@ Value Search::Worker::search(
     // If we have a good enough capture (or queen promotion) and a reduced search
     // returns a value much above beta, we can (almost) safely prune the previous move.
     probCutBeta = beta + 242 - 66 * improving;
-    if (depth >= 3 && !is_decisive(beta) && !(is_valid(ttData.value) && ttData.value < probCutBeta))
+    if (depth >= 3 && beta != VALUE_INFINITE && !is_decisive(beta)
+        && !(is_valid(ttData.value) && ttData.value < probCutBeta))
     {
         assert(probCutBeta < VALUE_INFINITE && probCutBeta > beta);
 
@@ -1449,7 +1448,8 @@ moves_loop:  // When in check, search starts here
 
         // Step 15. Pruning at shallow depths.
         // Depth conditions are important for mate finding.
-        if (!rootNode && pos.non_pawn_material(us) && !is_loss(bestValue))
+        if (!rootNode && pos.non_pawn_material(us) && bestValue != -VALUE_INFINITE
+            && !is_loss(bestValue))
         {
             // Skip quiet moves if movecount exceeds our threshold
             // (moveCount >= (3 + depth * depth) / (2 - improving), without the division)
@@ -1673,7 +1673,7 @@ moves_loop:  // When in check, search starts here
                                + 1160 * (*(ss - 1)->continuationHistory)[movedPiece][move.to_sq()]
                                + 1082 * (*(ss - 2)->continuationHistory)[movedPiece][move.to_sq()]);
 
-                if (!is_decisive(alpha))
+                if (alpha != -VALUE_INFINITE && !is_decisive(alpha))
                     r += 3 * std::clamp(alpha - eval, -64, 96);
             }
 
@@ -1877,7 +1877,8 @@ moves_loop:  // When in check, search starts here
     assert(moveCount || !ss->inCheck || excludedMove || !MoveList<ALL>(pos).size());
 
     // Adjust best value for fail high cases
-    if (!is_decisive(bestValue) && bestValue > beta && !is_decisive(alpha))
+    if (!is_decisive(bestValue) && bestValue > beta && alpha != -VALUE_INFINITE
+        && !is_decisive(alpha))
         bestValue = (bestValue * depth + beta) / (depth + 1);
 
     // All legal moves have been searched: if there are no legal moves, it
@@ -2093,10 +2094,11 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
         moveCount++;
 
         // Step 6. Pruning
-        if (!is_loss(bestValue))
+        if (bestValue != -VALUE_INFINITE && !is_loss(bestValue))
         {
             // Futility pruning and moveCount pruning
-            if (!givesCheck && move.to_sq() != prevSq && !is_loss(futilityBase))
+            if (!givesCheck && move.to_sq() != prevSq && futilityBase != -VALUE_INFINITE
+                && !is_loss(futilityBase))
             {
                 if (moveCount > 2)
                     continue;
@@ -2555,7 +2557,7 @@ void SearchManager::check_time(Search::Worker& worker) {
         return;
 
     // When using nodes, ensure checking rate is not lower than 0.1% of nodes
-    callsCnt = worker.limits.nodes ? std::min(512, int(worker.limits.nodes / 1024)) : 512;
+    callsCnt = worker.limits.nodes ? int(std::min(worker.limits.nodes / 1024, u64(512))) : 512;
 
     static TimePoint lastInfoTime = now();
 
@@ -2587,7 +2589,6 @@ void SearchManager::clear() {
     bestPreviousAverageScore = VALUE_INFINITE;
     previousTimeReduction    = 0.85;
 
-    callsCnt           = 0;
     bestPreviousScore  = VALUE_INFINITE;
     originalTimeAdjust = -1;
     tm.clear();
