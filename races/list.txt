@@ -1,7 +1,4 @@
-accumulator - ubuntu-24.04
-accumulator - ubuntu-24.04
-accumulator - ubuntu-24.04
-accumulator - ubuntu-24.04
 accumulator - ubuntu-24.04-arm
-kernel - ubuntu-24.04
-kernel - ubuntu-24.04
+accumulator - ubuntu-24.04-arm
+accumulator - ubuntu-24.04-arm
+row_order accumulator ubuntu-24.04-arm
