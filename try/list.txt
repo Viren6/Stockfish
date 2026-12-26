@@ -1,5 +1,2 @@
-pd1 2753196 all
-pd2 2753196 all
-pd4 2753196 all
-pdg 2753196 all
-keys 2753196 all
+rows_first 2753196 all
+rows_second 2753196 all
