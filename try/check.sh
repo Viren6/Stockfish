@@ -44,7 +44,7 @@ i=0; while read -r P BENCH CLASS; do [ "$P" ] || continue; [ $((i++ % PARTS)) = 
              s=; [ $K = tsan ] && s=sanitize=thread; [ $K = ubsan ] && s=sanitize=undefined; [ $K = asan ] && s=sanitize=address; o=none; [ $K = tsan ] && o=sanitizer-thread; [ $K = ubsan ] && o=sanitizer-undefined; make clean > /dev/null 2>&1
              if CXXFLAGS="-O2 -fno-inline" make -j$N ARCH=x86-64-avx2 $s debug=yes optimize=no build > build.log 2>&1; then
                syz ../tests; if timeout 1500 python3 ../tests/instrumented.py --$o ./stockfish > test.log 2>&1; then say "$K tests ok"; else cp test.log build.log; fail "$K tests" "$(grep -aE 'FAILED|WARNING|runtime error|Error|assert' test.log | sort | uniq -c | sort -rn | head -5 | cut -c1-220 | tr '\n' '~')"; fi
-               if [ $K = plain ]; then for t in perft reprosearch; do timeout 900 bash ../tests/$t.sh > $t.log 2>&1 && say "$t ok" || { cp $t.log build.log; fail $t "$(tail -3 $t.log | tr '\n' '~' | cut -c1-200)"; }; done; fi
+               if [ $K = plain ]; then for t in reprosearch perft; do [ $t = perft ] && { make clean > /dev/null 2>&1; make -j$N ARCH=x86-64-avx2 build > build.log 2>&1; }; timeout 900 bash ../tests/$t.sh > $t.log 2>&1 && say "$t ok" || { cp $t.log build.log; fail $t "$(tail -3 $t.log | tr '\n' '~' | cut -c1-200)"; }; done; fi
              else fail "$K build" "$(grep -aE 'error' build.log | head -3 | cut -c1-200 | tr '\n' '~')"; fi ;;
   esac
   cd $T; rm -rf "$W"; rows="$rows%0A$P: ${row#, } ($((SECONDS - t0)) s)"; echo "$P: ${row#, }"

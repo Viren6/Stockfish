@@ -1,0 +1,216 @@
+diff --git a/scripts/get_native_properties.sh b/scripts/get_native_properties.sh
+index 043146716..c2a9e28a3 100755
+--- a/scripts/get_native_properties.sh
++++ b/scripts/get_native_properties.sh
+@@ -53,6 +53,20 @@ get_flags() {
+ 	flags=$(normalize_ws "$flags")
+ }
+ 
++# The /proc/cpuinfo of Cygwin and MSYS2 names the newer features for Intel CPUs only, although
++# AMD Zen 4 and Zen 5 have them too. The compiler reads them from the CPU itself.
++add_compiler_flags() {
++	for cxx in g++ clang++; do
++		macros=$($cxx -march=native -dM -E -x c++ - </dev/null 2>/dev/null) && break
++	done
++	for f in avx512vbmi avx512vbmi2 avx512vpopcntdq avx512bitalg avx512vnni vpclmulqdq gfni vaes; do
++		macro=$(printf '%s' "$f" | tr '[:lower:]' '[:upper:]')
++		case $macros in
++			*"#define __${macro}__ "*) flags="$flags $f" ;;
++		esac
++	done
++}
++
+ # Populate $flags from the RISC-V isa string; split the single-letter
+ # base (e.g., rv64imafdcv), and  keep multi-letter extensions.
+ get_riscv_flags() {
+@@ -364,6 +378,7 @@ case $uname_s in
+ 	CYGWIN*|MINGW*|MSYS*)
+ 		# Windows x86_64 (MSYS2/Cygwin/MinGW)
+ 		get_flags
++		add_compiler_flags
+ 		set_arch_x86_64
+ 		;;
+ 
+diff --git a/src/numa.h b/src/numa.h
+index a1778e6ac..fc348acf7 100644
+--- a/src/numa.h
++++ b/src/numa.h
+@@ -20,6 +20,7 @@
+ #define NUMA_H_INCLUDED
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cstdint>
+ #include <cstdlib>
+ #include <functional>
+@@ -1504,12 +1505,14 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+     LazyNumaReplicatedSystemWide(LazyNumaReplicatedSystemWide&& other) noexcept :
+         NumaReplicatedBase(std::move(other)),
+         instances(std::exchange(other.instances, {})),
++        present(std::exchange(other.present, {})),
+         contentId(other.contentId) {}
+ 
+     LazyNumaReplicatedSystemWide& operator=(const LazyNumaReplicatedSystemWide&) = delete;
+     LazyNumaReplicatedSystemWide& operator=(LazyNumaReplicatedSystemWide&& other) noexcept {
+         NumaReplicatedBase::operator=(*this, std::move(other));
+         instances = std::exchange(other.instances, {});
++        present   = std::exchange(other.present, {});
+         contentId = other.contentId;
+ 
+         return *this;
+@@ -1567,6 +1570,9 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+     mutable std::vector<SystemWideSharedConstant<T>> instances;
+     mutable std::mutex                               mutex;
+ 
++    // Tells which instances are complete, for the threads that look without taking the lock
++    mutable std::vector<std::atomic<bool>> present;
++
+     // All instances are shared under the same identifier, as they have the same content.
+     // Otherwise those on the same system NUMA node would not share their memory.
+     usize contentId = 0;
+@@ -1591,14 +1597,14 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+     void ensure_present(NumaIndex idx) const {
+         assert(idx < instances.size());
+ 
+-        if (instances[idx] != nullptr)
++        if (present[idx].load(std::memory_order_acquire))
+             return;
+ 
+         assert(idx != 0);
+ 
+         std::unique_lock<std::mutex> lock(mutex);
+         // Check again for races.
+-        if (instances[idx] != nullptr)
++        if (present[idx].load(std::memory_order_relaxed))
+             return;
+ 
+         const NumaConfig& cfg = get_numa_config();
+@@ -1606,6 +1612,8 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+             instances[idx] = SystemWideSharedConstant<T>(contentId, get_discriminator(idx),
+                                                          copy_of(*instances[0]));
+         });
++
++        present[idx].store(true, std::memory_order_release);
+     }
+ 
+     void prepare_replicate_from(LargePagePtr<T>&& source) {
+@@ -1640,6 +1648,9 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+             assert(cfg.num_numa_nodes() == 1);
+             instances.emplace_back(contentId, get_discriminator(0), init);
+         }
++
++        present    = std::vector<std::atomic<bool>>(instances.size());
++        present[0] = has_value();
+     }
+ };
+ 
+diff --git a/src/search.cpp b/src/search.cpp
+index b62348390..e7b81dc3e 100644
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -2286,9 +2286,14 @@ void syzygy_extend_pv(const OptionsMap&         options,
+             pos.undo_move(m);
+         }
+ 
+-        // Mate found
++        // Mate found, or a stalemate: the search can get there with drawing moves only,
++        // when a repetition takes the winning move from the other side
+         if (legalMoves.empty())
++        {
++            if (!pos.checkers())
++                v = VALUE_DRAW;
+             break;
++        }
+ 
+         // Sort moves according to their above assigned rank.
+         // This will break ties for moves with equal DTZ in rank_root_moves.
+diff --git a/src/shm.h b/src/shm.h
+index e20eca757..5240b7daf 100644
+--- a/src/shm.h
++++ b/src/shm.h
+@@ -24,12 +24,14 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstring>
++#include <filesystem>
+ #include <functional>
+ #include <iostream>
+ #include <memory>
+ #include <new>
+ #include <optional>
+ #include <string>
++#include <system_error>
+ #include <type_traits>
+ #include <utility>
+ #include <variant>
+@@ -43,6 +45,7 @@
+ #include "types.h"
+ 
+ #include "memory.h"
++#include "misc.h"
+ 
+ #if defined(_WIN32)
+ 
+@@ -88,18 +91,17 @@ namespace Stockfish {
+ 
+ // argv[0] CANNOT be used because we need to identify the executable.
+ // argv[0] contains the command used to invoke it, which does not involve the full path.
+-// Just using a path is not fully resilient either, as the executable could
+-// have changed if it wasn't locked by the OS. Ideally we would hash the executable
+-// but it's not really that important at this point.
+-// If the path is longer than 4095 bytes the hash will be computed from an unspecified
+-// amount of bytes of the path; in particular it can a hash of an empty string.
++// If the path is longer than 4095 characters it is cut off at an unspecified place; in particular
++// it can be empty.
+ 
+-inline std::string getExecutablePathHash() {
+-    char  executable_path[4096] = {0};
+-    usize path_length           = 0;
++inline std::filesystem::path getExecutablePath() {
++    constexpr usize MaxPathLength = 4096;
++
++    std::filesystem::path::value_type executable_path[MaxPathLength] = {0};
++    usize                             path_length                    = 0;
+ 
+ #if defined(_WIN32)
+-    path_length = GetModuleFileNameA(NULL, executable_path, sizeof(executable_path));
++    path_length = GetModuleFileNameW(NULL, executable_path, DWORD(MaxPathLength));
+ 
+ #elif defined(__APPLE__)
+     u32 size = sizeof(executable_path);
+@@ -143,7 +145,25 @@ inline std::string getExecutablePathHash() {
+ #endif
+ 
+     // In case of any error the path will be empty.
+-    return std::string(executable_path, path_length);
++    return std::filesystem::path(executable_path, executable_path + path_length);
++}
++
++// The path alone does not tell which executable is running, as another build may have taken the
++// place of the one that was started. So its size and the time of its last change count as well. They
++// are read only once, for the same reason. If that fails, the path has to do.
++inline usize getExecutableHash() {
++    static const usize hash = [] {
++        const std::filesystem::path path = getExecutablePath();
++        std::error_code             ec;
++
++        usize h = std::filesystem::hash_value(path);
++        hash_combine(h, usize(std::filesystem::file_size(path, ec)));
++        hash_combine(h,
++                     usize(std::filesystem::last_write_time(path, ec).time_since_epoch().count()));
++        return h;
++    }();
++
++    return hash;
+ }
+ 
+ enum class SystemWideSharedConstantAllocationStatus {
+@@ -531,7 +551,7 @@ struct SystemWideSharedConstant {
+     // whether it succeeded. If it did not, the constant is left empty.
+     template<typename InitFunc>
+     SystemWideSharedConstant(usize content_id, usize discriminator, InitFunc&& init) {
+-        usize executable_hash = hash_string(getExecutablePathHash());
++        usize executable_hash = getExecutableHash();
+ 
+         char buf[1024];
+         std::snprintf(buf, sizeof(buf), "Local\\sf_%zu$%zu$%zu", content_id, executable_hash,
