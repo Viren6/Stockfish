@@ -1,2 +1,3 @@
-row_order 2753196 all
-first_layer 2753196 all
+picker 2753196 all
+history_updates 2753196 all
+huge_pages 2753196 all
