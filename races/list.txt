@@ -1,7 +1,4 @@
-order - ubuntu-24.04-arm
-order - ubuntu-24.04-arm
-order kernel ubuntu-24.04-arm
-order kernel ubuntu-24.04-arm
-order kernel ubuntu-24.04-arm
-neon - ubuntu-24.04-arm
-neon - ubuntu-24.04-arm
+rbit - macos-15
+rbit - macos-15
+rbit - macos-15
+rbit - ubuntu-24.04-arm
