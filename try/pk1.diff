@@ -41,7 +41,7 @@ index 124410cbd..a3de84503 100644
  Move* generate(const Position& pos, Move* moveList);
  
 diff --git a/src/movepick.cpp b/src/movepick.cpp
-index eb35ab211..f8cdaef18 100644
+index eb35ab211..2f7d9e230 100644
 --- a/src/movepick.cpp
 +++ b/src/movepick.cpp
 @@ -21,13 +21,7 @@
@@ -68,7 +68,7 @@ index eb35ab211..f8cdaef18 100644
  
      QSEARCH,
  
-@@ -61,347 +56,18 @@ constexpr auto ScaledPieceValue = [] {
+@@ -61,347 +56,19 @@ constexpr auto ScaledPieceValue = [] {
      return values;
  }();
  
@@ -346,7 +346,8 @@ index eb35ab211..f8cdaef18 100644
 -        return;
 +// The key of a move is KeyScale * score - index in the list. Descending keys therefore mean
 +// descending scores, and the order of generation among equal scores.
-+constexpr int KeyScale = 256;
++constexpr int KeyShift = 8;
++constexpr int KeyScale = 1 << KeyShift;
 +constexpr int NoKey    = std::numeric_limits<int>::min();
 +static_assert(KeyScale >= MAX_MOVES);
  
@@ -426,7 +427,7 @@ index eb35ab211..f8cdaef18 100644
  
  }  // namespace
  
-@@ -449,11 +115,11 @@ MovePicker::MovePicker(const Position& p, Move ttm, int th, const CapturePieceTo
+@@ -449,11 +116,11 @@ MovePicker::MovePicker(const Position& p, Move ttm, int th, const CapturePieceTo
      stage       = ttm && pos.capture_stage(ttm) && pos.legal(ttm) ? TT : INIT_FIRST_STAGE;
  }
  
@@ -440,7 +441,7 @@ index eb35ab211..f8cdaef18 100644
  
      static_assert(Type == CAPTURES || Type == QUIETS || Type == EVASIONS, "Wrong type");
  
-@@ -470,10 +136,10 @@ ExtMove* MovePicker::generate_and_score() {
+@@ -470,10 +137,10 @@ ExtMove* MovePicker::generate_and_score() {
          threatByLesser[KING]  = 0;
      }
  
@@ -453,7 +454,7 @@ index eb35ab211..f8cdaef18 100644
  
      const auto* mainHist = Type != CAPTURES ? &(*mainHistory)[us] : nullptr;
      const auto* pawnHist = Type == QUIETS ? &sharedHistory->pawn_entry(pos) : nullptr;
-@@ -485,28 +151,26 @@ ExtMove* MovePicker::generate_and_score() {
+@@ -485,28 +152,26 @@ ExtMove* MovePicker::generate_and_score() {
      const auto* lph =
        Type == QUIETS && ply < LOW_PLY_HISTORY_SIZE ? &(*lowPlyHistory)[ply] : nullptr;
  
@@ -490,7 +491,7 @@ index eb35ab211..f8cdaef18 100644
              value += 2 * (*pawnHist)[pc][to];
              value += (*ch0)[pc][to];
              value += (*ch1)[pc][to];
-@@ -525,39 +189,115 @@ ExtMove* MovePicker::generate_and_score() {
+@@ -525,39 +190,115 @@ ExtMove* MovePicker::generate_and_score() {
              // bonus for checks
              if ((pos.check_squares(pt) & to) && pos.see_ge(m, -75))
                  value += 16384;
@@ -617,7 +618,7 @@ index eb35ab211..f8cdaef18 100644
  dispatch:
      switch (stage)
      {
-@@ -567,64 +307,55 @@ dispatch:
+@@ -567,64 +308,55 @@ dispatch:
          return ttMove;
  
      case INIT_FIRST_STAGE :
@@ -709,7 +710,7 @@ index eb35ab211..f8cdaef18 100644
  
      default :
          assert(false);
-@@ -632,10 +363,4 @@ dispatch:
+@@ -632,10 +364,4 @@ dispatch:
      }
  }
  
