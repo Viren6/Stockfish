@@ -1,1 +1,1 @@
-msvc mingw mac arm x86 debug plain ubsan asan tsan iwyu gcc-10 gcc-16 clang-11 clang-23 universal universalarm
+vg-1 vg-2 vg-3 vg-4 vt-1 vt-2 vt-3 vt-4

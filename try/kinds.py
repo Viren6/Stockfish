@@ -8,6 +8,7 @@ for k in open('try/kinds.txt').read().split():
     if k == 'mingw': w = 'yes'; continue
     if k[:4] in ('gcc-', 'clan') and '-' in k: x = dict(k=k.split('-')[0], o='ubuntu-latest', c=I + k, l=k)      # gcc-10, clang-23
     else: x = {**dict(o='ubuntu-24.04', k=k), **M.get(k, {})}
+    # vg-1 .. vg-4 and vt-1 .. vt-4: the four parts of the suites 'valgrind' and 'valgrind-thread' of Stockfish's sanitizers.yml
     if k == 'clang-23': x['x'] = 'clang++-23'
     x['n'] = k; x.setdefault('c', ''); x.setdefault('l', ''); r.append(x)
 print('m=' + json.dumps(r)); print('w=' + w)
