@@ -1,1 +1,1 @@
-universal universalarm universalmac mac macintel msvc mingw iwyu
+msvc
