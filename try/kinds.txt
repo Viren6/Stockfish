@@ -1,1 +1,1 @@
-msvc arm debug ubsan iwyu gcc-10 clang-11 clang-23
+msvc iwyu ubsan tsan plain x86 gcc-10 clang-11 clang-23 arm mac macintel mingw
