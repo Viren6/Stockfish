@@ -43,10 +43,10 @@ index b8c064745..3f2d3d543 100644
  
  #elif defined(USE_RVV)
 diff --git a/src/nnue/nnz_helper.h b/src/nnue/nnz_helper.h
-index bb5d309d9..3c09b1ac7 100644
+index bb5d309d9..3ab9fe1ff 100644
 --- a/src/nnue/nnz_helper.h
 +++ b/src/nnue/nnz_helper.h
-@@ -118,25 +118,34 @@ struct NNZInfo {
+@@ -118,25 +118,36 @@ struct NNZInfo {
              out = info.bitset + perspective * Dimensions / 64;
          }
  
@@ -71,8 +71,10 @@ index bb5d309d9..3c09b1ac7 100644
 +            uint8x16_t bits = vpaddq_u8(bits_of(0), bits_of(4));
 +            bits            = vpaddq_u8(bits, bits);
 +            bits            = vpaddq_u8(bits, bits);
-+            vst1q_lane_u32(reinterpret_cast<u32*>(out), vreinterpretq_u32_u8(bits), 0);
-+            out += 4;
++
++            const u32 mask = vgetq_lane_u32(vreinterpretq_u32_u8(bits), 0);
++            memcpy(out, &mask, sizeof(mask));
++            out += sizeof(mask);
 +        }
 +    #elif defined(USE_SSSE3) || defined(USE_LSX) || defined(USE_LASX)
          void record2(SIMD::vec_t neurons1, SIMD::vec_t neurons2) {
