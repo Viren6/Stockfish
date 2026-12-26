@@ -1,0 +1,163 @@
+# Builds Stockfish with single patches (folder patches) on many systems and compilers, as Stockfish's own workflows do: no warning allowed, the bench must be the one in patches/list.txt.
+# Starts when one of its own files changes on the branch speedtest, or by hand. Reads only, needs no secrets.
+name: checks
+on:
+  push:
+    branches: [ speedtest ]
+    paths: [ "patches/**", "check.sh", ".github/workflows/checks.yml" ]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: checks
+  cancel-in-progress: true
+env:
+  BASE: 081a29c11188417690398143f650d58d10aa2cf4
+jobs:
+  linux:
+    name: ${{ matrix.c.k }} ${{ matrix.c.p }}
+    runs-on: ${{ matrix.c.os || 'ubuntu-24.04' }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        c:
+          - { k: x86, p: 0, n: 6 }
+          - { k: x86, p: 1, n: 6 }
+          - { k: x86, p: 2, n: 6 }
+          - { k: x86, p: 3, n: 6 }
+          - { k: x86, p: 4, n: 6 }
+          - { k: x86, p: 5, n: 6 }
+          - { k: arm, os: ubuntu-24.04-arm, p: 0, n: 4 }
+          - { k: arm, os: ubuntu-24.04-arm, p: 1, n: 4 }
+          - { k: arm, os: ubuntu-24.04-arm, p: 2, n: 4 }
+          - { k: arm, os: ubuntu-24.04-arm, p: 3, n: 4 }
+          - { k: debug, p: 0, n: 3 }
+          - { k: debug, p: 1, n: 3 }
+          - { k: debug, p: 2, n: 3 }
+          - { k: plain, p: 0, n: 4 }
+          - { k: plain, p: 1, n: 4 }
+          - { k: plain, p: 2, n: 4 }
+          - { k: plain, p: 3, n: 4 }
+          - { k: ubsan, p: 0, n: 3 }
+          - { k: ubsan, p: 1, n: 3 }
+          - { k: ubsan, p: 2, n: 3 }
+          - { k: tsan, p: 0, n: 4 }
+          - { k: tsan, p: 1, n: 4 }
+          - { k: tsan, p: 2, n: 4 }
+          - { k: tsan, p: 3, n: 4 }
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { persist-credentials: false }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { repository: official-stockfish/Stockfish, ref: "${{ env.BASE }}", path: tree, persist-credentials: false }
+      - run: |
+          sudo apt-get update -q > /dev/null
+          if [ "$(uname -m)" = x86_64 ]; then sudo apt-get install -yq g++-multilib expect > /dev/null; else sudo apt-get install -yq clang expect > /dev/null; fi
+          sudo sysctl -w vm.mmap_rnd_bits=28 || true
+      - run: bash check.sh ${{ matrix.c.k }} ${{ matrix.c.p }} ${{ matrix.c.n }}
+  compilers:
+    name: ${{ matrix.c.i }} ${{ matrix.c.p }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    container: ghcr.io/official-stockfish/compiler-images:${{ matrix.c.i }}
+    strategy:
+      fail-fast: false
+      matrix:
+        c:
+          - { i: gcc-10, k: gcc, p: 0, n: 3 }
+          - { i: gcc-10, k: gcc, p: 1, n: 3 }
+          - { i: gcc-10, k: gcc, p: 2, n: 3 }
+          - { i: clang-11, k: clang, p: 0, n: 3 }
+          - { i: clang-11, k: clang, p: 1, n: 3 }
+          - { i: clang-11, k: clang, p: 2, n: 3 }
+          - { i: gcc-16, k: gcc, p: 0, n: 2 }
+          - { i: gcc-16, k: gcc, p: 1, n: 2 }
+          - { i: clang-23, k: clang, x: clang++-23, p: 0, n: 2 }
+          - { i: clang-23, k: clang, x: clang++-23, p: 1, n: 2 }
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { persist-credentials: false }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { repository: official-stockfish/Stockfish, ref: "${{ env.BASE }}", path: tree, persist-credentials: false }
+      - run: LABEL=${{ matrix.c.i }} CXX_NAME=${{ matrix.c.x || 'clang++' }} bash check.sh ${{ matrix.c.k }} ${{ matrix.c.p }} ${{ matrix.c.n }}
+  includes:
+    name: includes ${{ matrix.c.p }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    container: ghcr.io/official-stockfish/compiler-images:iwyu-17
+    strategy:
+      fail-fast: false
+      matrix:
+        c:
+          - { k: iwyu, p: 0, n: 2 }
+          - { k: iwyu, p: 1, n: 2 }
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { persist-credentials: false }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { repository: official-stockfish/Stockfish, ref: "${{ env.BASE }}", path: tree, persist-credentials: false }
+      - run: bash check.sh iwyu ${{ matrix.c.p }} ${{ matrix.c.n }}
+  mac:
+    name: ${{ matrix.c.k }} ${{ matrix.c.p }}
+    runs-on: ${{ matrix.c.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        c:
+          - { k: mac, os: macos-15, p: 0, n: 2 }
+          - { k: mac, os: macos-15, p: 1, n: 2 }
+          - { k: macintel, os: macos-15-intel, p: 0, n: 3 }
+          - { k: macintel, os: macos-15-intel, p: 1, n: 3 }
+          - { k: macintel, os: macos-15-intel, p: 2, n: 3 }
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { persist-credentials: false }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { repository: official-stockfish/Stockfish, ref: "${{ env.BASE }}", path: tree, persist-credentials: false }
+      - run: bash check.sh ${{ matrix.c.k }} ${{ matrix.c.p }} ${{ matrix.c.n }}
+  msvc:
+    name: msvc ${{ matrix.c.p }}
+    runs-on: windows-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        c:
+          - { k: msvc, p: 0, n: 5 }
+          - { k: msvc, p: 1, n: 5 }
+          - { k: msvc, p: 2, n: 5 }
+          - { k: msvc, p: 3, n: 5 }
+          - { k: msvc, p: 4, n: 5 }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { persist-credentials: false }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { repository: official-stockfish/Stockfish, ref: "${{ env.BASE }}", path: tree, persist-credentials: false }
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+      - shell: bash
+        run: bash check.sh msvc ${{ matrix.c.p }} ${{ matrix.c.n }}
+  mingw:
+    name: mingw ${{ matrix.c.p }}
+    runs-on: windows-latest
+    timeout-minutes: 180
+    defaults:
+      run: { shell: "msys2 {0}" }
+    strategy:
+      fail-fast: false
+      matrix:
+        c:
+          - { k: mingw, p: 0, n: 3 }
+          - { k: mingw, p: 1, n: 3 }
+          - { k: mingw, p: 2, n: 3 }
+    steps:
+      - { run: git config --global core.autocrlf false, shell: bash }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { persist-credentials: false }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { repository: official-stockfish/Stockfish, ref: "${{ env.BASE }}", path: tree, persist-credentials: false }
+      - uses: msys2/setup-msys2@e9898307ac31d1a803454791be09ab9973336e1c # v2.31.1
+        with: { msystem: MINGW64, install: mingw-w64-x86_64-gcc make git patch }
+      - run: bash check.sh mingw ${{ matrix.c.p }} ${{ matrix.c.n }}

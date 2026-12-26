@@ -1,0 +1,263 @@
+diff --git a/src/engine.cpp b/src/engine.cpp
+index e116029d5..50319f493 100644
+--- a/src/engine.cpp
++++ b/src/engine.cpp
+@@ -164,6 +164,9 @@ void Engine::search_clear() {
+     // TODO: does not work with multiple instances
+     Tablebases::init(options["SyzygyPath"]);  // Free mapped files
+ 
++    // Threads that are not bound may run on other nodes than before
++    threads.ensure_network_replicated();
++
+     if (!dirty)
+         return;
+ 
+diff --git a/src/numa.h b/src/numa.h
+index a1778e6ac..65d043177 100644
+--- a/src/numa.h
++++ b/src/numa.h
+@@ -735,12 +735,31 @@ class NumaConfig {
+         return str;
+     }
+ 
++    // The node of the processor the calling thread runs on right now, or "otherwise" if unknown.
++    NumaIndex current_node(NumaIndex otherwise) const {
++        i64 cpu = -1;
++
++#if defined(__linux__) && !defined(__ANDROID__)
++        cpu = sched_getcpu();
++#elif defined(_WIN64)
++        PROCESSOR_NUMBER processor;
++        GetCurrentProcessorNumberEx(&processor);
++        cpu = processor.Group * WIN_PROCESSOR_GROUP_SIZE + processor.Number;
++#endif
++
++        for (NumaIndex n = 0; n < nodes.size(); ++n)
++            if (cpu >= 0 && nodes[n].count(CpuIndex(cpu)))
++                return n;
++
++        return otherwise;
++    }
++
+     bool suggests_binding_threads(CpuIndex numThreads) const {
+         // If we can reasonably determine that the threads cannot be contained
+         // by the OS within the first NUMA node then we advise distributing
+-        // and binding threads. When the threads are not bound we can only use
+-        // NUMA memory replicated objects from the first node, so when the OS
+-        // has to schedule on other nodes we lose performance. We also suggest
++        // and binding threads. When the threads are not bound only the network is
++        // read from the node they run on, so when the OS has to schedule on other
++        // nodes than those of their memory we lose performance. We also suggest
+         // binding if there's enough threads to distribute among nodes with minimal
+         // disparity. We try to ignore small nodes, in particular the empty ones.
+ 
+@@ -1504,13 +1523,15 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+     LazyNumaReplicatedSystemWide(LazyNumaReplicatedSystemWide&& other) noexcept :
+         NumaReplicatedBase(std::move(other)),
+         instances(std::exchange(other.instances, {})),
+-        contentId(other.contentId) {}
++        contentId(other.contentId),
++        discriminators(std::exchange(other.discriminators, {})) {}
+ 
+     LazyNumaReplicatedSystemWide& operator=(const LazyNumaReplicatedSystemWide&) = delete;
+     LazyNumaReplicatedSystemWide& operator=(LazyNumaReplicatedSystemWide&& other) noexcept {
+         NumaReplicatedBase::operator=(*this, std::move(other));
+-        instances = std::exchange(other.instances, {});
+-        contentId = other.contentId;
++        instances      = std::exchange(other.instances, {});
++        contentId      = other.contentId;
++        discriminators = std::exchange(other.discriminators, {});
+ 
+         return *this;
+     }
+@@ -1529,6 +1550,29 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+         return *(instances[token.get_numa_index()]);
+     }
+ 
++    // The copy in the memory nearest to the calling thread. The token says where a bound thread is,
++    // but one that is not bound may run anywhere. Making a copy that is missing takes time, and it
++    // is only worth its memory if other processes can share it.
++    const T& nearest(NumaReplicatedAccessToken token, bool canCreate) const {
++        const NumaIndex here   = get_numa_config().current_node(token.get_numa_index());
++        const usize     memory = discriminators[here];
++
++        if (memory != discriminators[token.get_numa_index()])
++        {
++            // The first of the nodes that have this memory in common
++            const NumaIndex idx = std::find(discriminators.begin(), discriminators.end(), memory)
++                                - discriminators.begin();
++
++            if (instances[idx] != nullptr
++                || (canCreate
++                    && instances[0].get_status()
++                         == SystemWideSharedConstantAllocationStatus::SharedMemory))
++                return (*this)[NumaReplicatedAccessToken(idx)];
++        }
++
++        return (*this)[token];
++    }
++
+     const T& operator*() const { return *(instances[0]); }
+ 
+     const T* operator->() const { return &*instances[0]; }
+@@ -1571,6 +1615,9 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+     // Otherwise those on the same system NUMA node would not share their memory.
+     usize contentId = 0;
+ 
++    // One for every node, equal for those on the same system NUMA node
++    std::vector<usize> discriminators;
++
+     static auto copy_of(const T& value) {
+         return [source = &value](T* mem) {
+             new (mem) T{*source};
+@@ -1578,14 +1625,18 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+         };
+     }
+ 
+-    usize get_discriminator(NumaIndex idx) const {
+-        const NumaConfig& cfg     = get_numa_config();
+-        const NumaConfig& cfg_sys = NumaConfig::from_system(SystemNumaPolicy{}, false);
+-        // as a discriminator, locate the hardware/system numadomain this cpuindex belongs to
+-        CpuIndex    cpu     = *cfg.nodes[idx].begin();  // get a CpuIndex from NumaIndex
+-        NumaIndex   sys_idx = cfg_sys.is_cpu_assigned(cpu) ? cfg_sys.nodeByCpu.at(cpu) : 0;
+-        std::string s       = cfg_sys.to_string() + "$" + std::to_string(sys_idx);
+-        return static_cast<usize>(hash_string(s));
++    void set_discriminators() {
++        const NumaConfig cfg_sys = NumaConfig::from_system(SystemNumaPolicy{}, false);
++
++        discriminators.clear();
++        for (const auto& cpus : get_numa_config().nodes)
++        {
++            // as a discriminator, locate the hardware/system numadomain this cpuindex belongs to
++            CpuIndex    cpu     = *cpus.begin();  // get a CpuIndex from NumaIndex
++            NumaIndex   sys_idx = cfg_sys.is_cpu_assigned(cpu) ? cfg_sys.nodeByCpu.at(cpu) : 0;
++            std::string s       = cfg_sys.to_string() + "$" + std::to_string(sys_idx);
++            discriminators.push_back(static_cast<usize>(hash_string(s)));
++        }
+     }
+ 
+     void ensure_present(NumaIndex idx) const {
+@@ -1603,8 +1654,8 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+ 
+         const NumaConfig& cfg = get_numa_config();
+         cfg.execute_on_numa_node(idx, [this, idx]() {
+-            instances[idx] = SystemWideSharedConstant<T>(contentId, get_discriminator(idx),
+-                                                         copy_of(*instances[0]));
++            instances[idx] =
++              SystemWideSharedConstant<T>(contentId, discriminators[idx], copy_of(*instances[0]));
+         });
+     }
+ 
+@@ -1621,6 +1672,7 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+     template<typename InitFunc>
+     void prepare_replicate(InitFunc&& init) {
+         instances.clear();
++        set_discriminators();
+ 
+         const NumaConfig& cfg = get_numa_config();
+         // We just need to make sure the first instance is there.
+@@ -1628,9 +1680,8 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+         {
+             assert(cfg.num_numa_nodes() > 0);
+ 
+-            cfg.execute_on_numa_node(0, [this, &init]() {
+-                instances.emplace_back(contentId, get_discriminator(0), init);
+-            });
++            cfg.execute_on_numa_node(
++              0, [this, &init]() { instances.emplace_back(contentId, discriminators[0], init); });
+ 
+             // Prepare others for lazy init.
+             instances.resize(cfg.num_numa_nodes());
+@@ -1638,7 +1689,7 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+         else
+         {
+             assert(cfg.num_numa_nodes() == 1);
+-            instances.emplace_back(contentId, get_discriminator(0), init);
++            instances.emplace_back(contentId, discriminators[0], init);
+         }
+     }
+ };
+diff --git a/src/search.cpp b/src/search.cpp
+index b62348390..62d787c05 100644
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -315,13 +315,14 @@ Search::Worker::Worker(SharedState&                   sharedState,
+     threads(sharedState.threads),
+     tt(sharedState.tt),
+     network(sharedState.network),
+-    refreshTable(network[token]) {
++    localNetwork(&network[token]),
++    refreshTable(*localNetwork) {
+     clear();
+ }
+ 
+ void Search::Worker::ensure_network_replicated() {
+     // Access once to force lazy initialization, avoiding initialization during search
+-    (void) network[numaAccessToken];
++    localNetwork = &network.nearest(numaAccessToken, true);
+ }
+ 
+ void Search::Worker::start_searching() {
+@@ -472,6 +473,9 @@ bool Search::Worker::iterative_deepening() {
+     {
+         rootDepth++;
+ 
++        // The OS may have moved a thread that is not bound to another node
++        localNetwork = &network.nearest(numaAccessToken, false);
++
+         // Do not tune these values. They are not intended for playing strength.
+         int seekMateThreshold = 750 + 220000 / (rootDepth * rootDepth);
+ 
+@@ -1961,7 +1965,7 @@ TimePoint Search::Worker::elapsed() const {
+ // Evaluate the current position of the game tree, from the point of view of
+ // the side to move.
+ Value Search::Worker::evaluate(const Position& pos) {
+-    return Eval::evaluate(network[numaAccessToken], pos, accumulatorStack, refreshTable);
++    return Eval::evaluate(*localNetwork, pos, accumulatorStack, refreshTable);
+ }
+ 
+ namespace {
+diff --git a/src/search.h b/src/search.h
+index 1e4580f4b..1ef9edabf 100644
+--- a/src/search.h
++++ b/src/search.h
+@@ -404,6 +404,9 @@ class Worker {
+     TranspositionTable&                                      tt;
+     const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>& network;
+ 
++    // The copy in the memory of the node this thread runs on
++    const Eval::NNUE::Network* localNetwork;
++
+     // Used by NNUE
+     Eval::NNUE::AccumulatorStack  accumulatorStack;
+     Eval::NNUE::AccumulatorCaches refreshTable;
+diff --git a/src/thread.cpp b/src/thread.cpp
+index b8ae85743..cb01e51ce 100644
+--- a/src/thread.cpp
++++ b/src/thread.cpp
+@@ -119,7 +119,11 @@ void Thread::run_custom_job(std::function<void()> f) {
+     cv.notify_one();
+ }
+ 
+-void Thread::ensure_network_replicated() { worker->ensure_network_replicated(); }
++void Thread::ensure_network_replicated() {
++    // On the thread itself, because which copy is the nearest depends on where it runs
++    run_custom_job([this]() { worker->ensure_network_replicated(); });
++    wait_for_search_finished();
++}
+ 
+ // Thread gets parked here, blocked on the condition variable
+ // when the thread has no work to do.
+@@ -228,10 +232,8 @@ void ThreadPool::set(const NumaConfig&                           numaConfig,
+                 auto manager =
+                   threadId == 0 ? std::make_unique<Search::SearchManager>(updateContext) : nullptr;
+ 
+-                // When not binding threads we want to force all access to happen
+-                // from the same NUMA node, because in case of NUMA replicated memory
+-                // accesses we don't want to trash cache in case the threads get scheduled
+-                // on the same NUMA node.
++                // When not binding threads we do not know where they will run. They all get
++                // the first node here, and look for the nearest copy of the network later.
+                 auto binder = doBindThreads ? OptionalThreadToNumaNodeBinder(numaConfig, numaId)
+                                                        : OptionalThreadToNumaNodeBinder(numaId);
+ 

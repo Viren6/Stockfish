@@ -1,0 +1,186 @@
+diff --git a/src/search.cpp b/src/search.cpp
+index b62348390..bb45857d9 100644
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -71,6 +71,21 @@ inline int lmr_history(int history, int depth) {
+     return int(i64(history) * Multipliers[std::min(depth, 16)] / Scale);
+ }
+ 
++// Returns r * 268 / (256 * depth + 286) by means of a reciprocal rounded up. This is exact
++// as long as numerator times divisor is below 2^40.
++inline int all_node_reduction(int r, int depth) {
++    constexpr i64         Scale       = i64(1) << 40;
++    static constexpr auto Multipliers = [] {
++        std::array<int, MAX_PLY + 4> table{};
++        for (int d = 1; d < int(table.size()); ++d)
++            table[d] = int((Scale + 256 * d + 285) / (256 * d + 286));
++        return table;
++    }();
++    // The depth of a node starts below MAX_PLY and is raised by three plies at most
++    assert(depth > 0 && usize(depth) < Multipliers.size() && std::abs(r) < 60000);
++    return int(i64(r * 268) * Multipliers[depth] / Scale);
++}
++
+ namespace TB = Tablebases;
+ 
+ void syzygy_extend_pv(const OptionsMap&            options,
+@@ -306,14 +321,14 @@ Search::Worker::Worker(SharedState&                   sharedState,
+     // Unpack the SharedState struct into member variables
+     sharedHistory(sharedState.sharedHistories.at(token.get_numa_index())),
+     continuationHistory(sharedHistory.continuationHistory()),
++    threads(sharedState.threads),
++    tt(sharedState.tt),
+     threadIdx(threadId),
++    manager(std::move(sm)),
+     numaThreadIdx(numaThreadId),
+     numaTotal(numaTotalThreads),
+     numaAccessToken(token),
+-    manager(std::move(sm)),
+     options(sharedState.options),
+-    threads(sharedState.threads),
+-    tt(sharedState.tt),
+     network(sharedState.network),
+     refreshTable(network[token]) {
+     clear();
+@@ -1450,21 +1465,21 @@ moves_loop:  // When in check, search starts here
+             r -= moveCount * 70;
+             r -= std::abs(correctionValue) / 25622;
+ 
++            // Many of the following conditions are true about half of the time. A mispredicted
++            // branch costs more than the addition it skips, so they are factors.
++
+             // Increase reduction for cut nodes
+-            if (cutNode)
+-                r += 4267 + 1031 * !ttData.move;
++            r += cutNode * (4267 + 1031 * !ttData.move);
+ 
+             // Increase reduction if ttMove is a capture
+-            if (ttCapture)
+-                r += 1057;
++            r += ttCapture * 1057;
+ 
+             // Increase reduction if next ply has a lot of fail high
+-            if ((ss + 1)->cutoffCnt > 1)
+-                r += 257 + 1061 * ((ss + 1)->cutoffCnt > 2) + 1154 * allNode;
++            const int cutoffCnt = (ss + 1)->cutoffCnt;
++            r += (cutoffCnt > 1) * (257 + 1154 * allNode) + (cutoffCnt > 2) * 1061;
+ 
+             // For first picked move (ttMove) reduce reduction
+-            else if (move == ttData.move)
+-                r -= 1909;
++            r -= (cutoffCnt <= 1 && move == ttData.move) * 1909;
+ 
+             if (capture)
+                 ss->statScore =
+@@ -1482,8 +1497,7 @@ moves_loop:  // When in check, search starts here
+                 r += 3 * std::clamp(alpha - eval, -64, 96);
+ 
+             // Scale up reductions for expected ALL nodes
+-            if (allNode)
+-                r += r * 268 / (256 * depth + 286);
++            r += allNode * all_node_reduction(r, depth);
+ 
+             // When seeking a mate, reduce non-checking moves more and checking moves less
+             if (seekMate && r > 0)
+diff --git a/src/search.h b/src/search.h
+index 1e4580f4b..b568fa0d8 100644
+--- a/src/search.h
++++ b/src/search.h
+@@ -112,28 +112,30 @@ struct PVMoves {
+ 
+ // Stack struct keeps track of the information we need to remember from nodes
+ // shallower and deeper in the tree during the search. Each search thread has
+-// its own array of Stack objects, indexed by the current ply.
+-struct Stack {
++// its own array of Stack objects, indexed by the current ply. An entry is one cache line.
++struct alignas(64) Stack {
+     PVMoves*                  pv;
+     PieceToHistory*           continuationHistory;
+     PieceToCorrectionHistory* continuationCorrectionHistory;
+     CaptureHistoryEntry*      captureEntry;
+-    int                       ply;
+     Move                      currentMove;
+     Move                      excludedMove;
+     Value                     staticEval;
+     int                       statScore;
+-    int                       moveCount;
++    Value                     evalRecord;
++    int                       cutoffCnt;
++    i16                       ply;
++    i16                       moveCount;
++    i16                       reduction;
++    i16                       priorNMPFailHigh;
+     bool                      inCheck;
+     bool                      ttPv;
+     bool                      ttHit;
+     bool                      followPV;
+-    int                       cutoffCnt;
+-    int                       reduction;
+-    int                       priorNMPFailHigh;
+-    Value                     evalRecord;
+ };
+ 
++static_assert(sizeof(Stack) == 64);
++
+ 
+ // RootMove struct is used for moves at the root of the tree. For each root move
+ // we store a score and a PV (really a refutation in the case of moves which
+@@ -342,7 +344,7 @@ class Worker {
+     CapturePieceToHistory         captureHistory;
+     ContinuationCorrectionHistory continuationCorrectionHistory;
+ 
+-    TTMoveHistory    ttMoveHistory;
++    alignas(64) TTMoveHistory ttMoveHistory;
+     SharedHistories& sharedHistory;
+     ContinuationHistory (&continuationHistory)[2][2];
+ 
+@@ -378,30 +380,33 @@ class Worker {
+ 
+     Value evaluate(const Position&);
+ 
+-    LimitsType limits;
++    // The members that are used in every node come first. Together with ttMoveHistory
++    // and the two references after it they fill two cache lines.
++    RelaxedAtomic<u64>  nodes;
++    ThreadPool&         threads;
++    TranspositionTable& tt;
++    usize               threadIdx;
+ 
+-    usize              pvIdx, pvLast;
+-    RelaxedAtomic<u64> nodes, tbHits, bestMoveChanges;
++    // The main thread has a SearchManager, the others have a nullptr
++    std::unique_ptr<SearchManager> manager;
++
++    Tablebases::Config tbConfig;
+     int                selDepth, nmpMinPly;
++    Depth              rootDepth;
++    bool               seekMate = false;
+ 
+-    Position  rootPos;
+-    RootMoves rootMoves;
+-    Depth     rootDepth;
+-    bool      seekMate = false;
++    usize              pvIdx, pvLast;
++    RelaxedAtomic<u64> tbHits, bestMoveChanges;
+ 
+-    PVMoves lastIterationIdxPV;
++    LimitsType limits;
++    RootMoves  rootMoves;
++    Position   rootPos;
++    PVMoves    lastIterationIdxPV;
+ 
+-    usize                     threadIdx, numaThreadIdx, numaTotal;
++    usize                     numaThreadIdx, numaTotal;
+     NumaReplicatedAccessToken numaAccessToken;
+ 
+-    // The main thread has a SearchManager, the others have a nullptr
+-    std::unique_ptr<SearchManager> manager;
+-
+-    Tablebases::Config tbConfig;
+-
+     const OptionsMap&                                        options;
+-    ThreadPool&                                              threads;
+-    TranspositionTable&                                      tt;
+     const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>& network;
+ 
+     // Used by NNUE

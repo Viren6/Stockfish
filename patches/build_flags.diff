@@ -1,0 +1,21 @@
+diff --git a/src/Makefile b/src/Makefile
+index efdb73923..1d423e762 100644
+--- a/src/Makefile
++++ b/src/Makefile
+@@ -281,6 +281,8 @@ ifeq ($(findstring -bmi2,$(ARCH)),-bmi2)
+ 	pext = yes
+ endif
+ 
++# The CPUs with AVX-512 but without VNNI (Skylake-X and Skylake servers) get the 256-bit code:
++# they lower their clock by an eighth when 512-bit instructions are mixed with multiplications.
+ ifeq ($(findstring -avx512,$(ARCH)),-avx512)
+ 	popcnt = yes
+ 	sse = yes
+@@ -289,7 +291,6 @@ ifeq ($(findstring -avx512,$(ARCH)),-avx512)
+ 	sse41 = yes
+ 	avx2 = yes
+ 	pext = yes
+-	avx512 = yes
+ endif
+ 
+ ifeq ($(findstring -vnni512,$(ARCH)),-vnni512)

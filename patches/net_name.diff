@@ -1,0 +1,185 @@
+diff --git a/src/engine.cpp b/src/engine.cpp
+index e116029d5..67e20112b 100644
+--- a/src/engine.cpp
++++ b/src/engine.cpp
+@@ -294,8 +294,10 @@ LazyNumaReplicatedSystemWide<NN::Network> Engine::load_default_network() {
+     {
+         usize id = hash_string(EvalFileDefaultName);
+ 
+-        // Another version at the same path may store the network differently.
++        // Another build at the same path may store the network differently, and its version can
++        // have the same name.
+         hash_combine(id, hash_string(engine_version_info()));
++        hash_combine(id, NN::Network::get_layout_hash());
+ 
+ #if defined(ARCH)
+         // A universal binary holds several architectures, which store the network differently.
+diff --git a/src/nnue/layers/affine_transform.h b/src/nnue/layers/affine_transform.h
+index 9fee8dd93..73b6b035b 100644
+--- a/src/nnue/layers/affine_transform.h
++++ b/src/nnue/layers/affine_transform.h
+@@ -210,6 +210,14 @@ class AffineTransform {
+ #endif
+     }
+ 
++    // Tells in which order the weights lie in memory
++    static usize get_layout_hash() {
++        usize h = 0;
++        for (IndexType i = 0; i < OutputDimensions * PaddedInputDimensions; ++i)
++            hash_combine(h, get_weight_index(i));
++        return h;
++    }
++
+     // Read network parameters
+     bool read_parameters(std::istream& stream) {
+         read_little_endian<BiasType>(stream, biases, OutputDimensions);
+diff --git a/src/nnue/layers/affine_transform_sparse_input.h b/src/nnue/layers/affine_transform_sparse_input.h
+index 509724497..fb65ca87a 100644
+--- a/src/nnue/layers/affine_transform_sparse_input.h
++++ b/src/nnue/layers/affine_transform_sparse_input.h
+@@ -92,6 +92,14 @@ class AffineTransformSparseInput {
+         return get_weight_index_scrambled(i);
+     }
+ 
++    // Tells in which order the weights lie in memory
++    static usize get_layout_hash() {
++        usize h = 0;
++        for (IndexType i = 0; i < OutputDimensions * PaddedInputDimensions; ++i)
++            hash_combine(h, get_weight_index(i));
++        return h;
++    }
++
+     // Read network parameters
+     bool read_parameters(std::istream& stream) {
+         read_little_endian<BiasType>(stream, biases, OutputDimensions);
+diff --git a/src/nnue/network.cpp b/src/nnue/network.cpp
+index eb339a2ad..36359950f 100644
+--- a/src/nnue/network.cpp
++++ b/src/nnue/network.cpp
+@@ -285,6 +285,13 @@ usize Network::get_content_hash() const {
+     return h;
+ }
+ 
++usize Network::get_layout_hash() {
++    usize h = FeatureTransformer::get_layout_hash();
++    hash_combine(h, NetworkArchitecture::get_layout_hash());
++    hash_combine(h, sizeof(Network));
++    return h;
++}
++
+ // Read network header. It also holds a text description of the net, which the
+ // engine does not use, so the description is skipped.
+ bool Network::read_header(std::istream& stream, u32* hashValue) const {
+diff --git a/src/nnue/network.h b/src/nnue/network.h
+index 81c26334a..c51dda384 100644
+--- a/src/nnue/network.h
++++ b/src/nnue/network.h
+@@ -72,6 +72,9 @@ class Network {
+ 
+     usize get_content_hash() const;
+ 
++    // Differs between builds that store the same parameters differently
++    static usize get_layout_hash();
++
+     Value evaluate(const Position&    pos,
+                    AccumulatorStack&  accumulatorStack,
+                    AccumulatorCaches& cache) const;
+diff --git a/src/nnue/nnue_architecture.h b/src/nnue/nnue_architecture.h
+index 0db11279f..12990ad83 100644
+--- a/src/nnue/nnue_architecture.h
++++ b/src/nnue/nnue_architecture.h
+@@ -129,6 +129,15 @@ struct NetworkArchitecture {
+         return outputValue;
+     }
+ 
++    // Tells in which order the weights lie in memory
++    static usize get_layout_hash() {
++        usize h = 0;
++        hash_combine(h, decltype(fc_0)::get_layout_hash());
++        hash_combine(h, decltype(fc_1)::get_layout_hash());
++        hash_combine(h, decltype(fc_2)::get_layout_hash());
++        return h;
++    }
++
+     usize get_content_hash() const {
+         usize h = 0;
+         hash_combine(h, fc_0.get_content_hash());
+diff --git a/src/nnue/nnue_feature_transformer.h b/src/nnue/nnue_feature_transformer.h
+index b8c064745..952146671 100644
+--- a/src/nnue/nnue_feature_transformer.h
++++ b/src/nnue/nnue_feature_transformer.h
+@@ -26,6 +26,7 @@
+ #include <cstring>
+ #include <iosfwd>
+ #include <iterator>
++#include <numeric>
+ 
+ #include "../position.h"
+ #include "../types.h"
+@@ -133,14 +134,17 @@ class FeatureTransformer {
+              ^ (OutputDimensions * 2);
+     }
+ 
+-    void permute_weights() {
+-        permute<16, PackusEpi16Order>(biases);
++    template<usize N>
++    static void arrange_biases(std::array<BiasType, N>& values) {
++        permute<16, PackusEpi16Order>(values);
++    }
+ 
+-        // With USE_PAIRED_WIDENING_ADD the unpack step is the inverse of the packus
+-        // step, so we don't need to permute the weights at all
++    // With USE_PAIRED_WIDENING_ADD the unpack step is the inverse of the packus
++    // step, so we don't need to permute the weights at all
++    template<typename T, usize N>
++    static void arrange_weights([[maybe_unused]] std::array<T, N>& values) {
+ #if !defined(USE_PAIRED_WIDENING_ADD)
+-        permute<8, PackusEpi16Order>(weights);
+-        permute<8, PackusEpi16Order>(threatAndPpWeights);
++        permute<8, PackusEpi16Order>(values);
+ #endif
+     }
+ 
+@@ -156,11 +160,28 @@ class FeatureTransformer {
+ 
+         read_little_endian(stream, weights.data(), weights.size());
+ 
+-        permute_weights();
++        arrange_biases(biases);
++        arrange_weights(weights);
++        arrange_weights(threatAndPpWeights);
+ 
+         return !stream.fail();
+     }
+ 
++    // Tells how the parameters lie in memory: what becomes of a few known values when they are
++    // loaded
++    static usize get_layout_hash() {
++        std::array<BiasType, 64>    someBiases{};
++        std::array<WeightType, 128> someWeights{};
++        std::iota(someBiases.begin(), someBiases.end(), BiasType(0));
++        std::iota(someWeights.begin(), someWeights.end(), WeightType(0));
++        arrange_biases(someBiases);
++        arrange_weights(someWeights);
++
++        usize h = get_raw_data_hash(someBiases);
++        hash_combine(h, get_raw_data_hash(someWeights));
++        return h;
++    }
++
+     usize get_content_hash() const {
+         usize h = 0;
+ 
+diff --git a/src/nnue/simd.h b/src/nnue/simd.h
+index 16ed4be06..35769f681 100644
+--- a/src/nnue/simd.h
++++ b/src/nnue/simd.h
+@@ -58,7 +58,7 @@ namespace Stockfish::Eval::NNUE::SIMD {
+ // On x86 with SSSE3 or better, two int8 weight rows can be widened and summed
+ // into int16 lanes with one unpack + one maddubs (against a vector of ones)
+ // instead of one sign-extension per row. See apply_feature_pair() in
+-// nnue_accumulator.cpp and FeatureTransformer::permute_weights().
++// nnue_accumulator.cpp and FeatureTransformer::arrange_weights().
+ // Not used on wasm: emscripten emulates maddubs with several instructions.
+ #if defined(USE_SSSE3) && !defined(__wasm__)
+     #define USE_PAIRED_WIDENING_ADD

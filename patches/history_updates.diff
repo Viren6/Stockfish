@@ -1,0 +1,91 @@
+diff --git a/src/search.cpp b/src/search.cpp
+index b62348390..6b5799e75 100644
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -1680,7 +1680,8 @@ moves_loop:  // When in check, search starts here
+ 
+         mainHistory[~us][(ss - 1)->currentMove.raw()] << scaledBonus * 212 / 32768;
+ 
+-        if (type_of(pos.piece_on(prevSq)) != PAWN && (ss - 1)->currentMove.type_of() != PROMOTION)
++        if (scaledBonus && type_of(pos.piece_on(prevSq)) != PAWN
++            && (ss - 1)->currentMove.type_of() != PROMOTION)
+             sharedHistory.pawn_entry(pos)[pos.piece_on(prevSq)][prevSq] << scaledBonus * 329 / 8192;
+     }
+ 
+@@ -2026,7 +2027,6 @@ void update_all_stats(const Position& pos,
+                       Move            ttMove) {
+ 
+     CapturePieceToHistory& captureHistory = workerThread.captureHistory;
+-    const Bitboard         threats        = pos.threats_by(ALL_PIECES);
+ 
+     int bonus = std::min(133 * depth - 85, 1379) + 378 * (bestMove == ttMove)
+               + 38 * (ss - 1)->statScore / 1024;
+@@ -2051,7 +2051,8 @@ void update_all_stats(const Position& pos,
+     else
+     {
+         // Increase stats for the best move in case it was a capture move
+-        capture_entry(captureHistory, pos, bestMove, threats) << bonus * 1423 / 1024;
++        capture_entry(captureHistory, pos, bestMove, pos.threats_by(ALL_PIECES))
++          << bonus * 1423 / 1024;
+     }
+ 
+     // Extra penalty for a quiet early move that was not a TT move in
+@@ -2061,7 +2062,8 @@ void update_all_stats(const Position& pos,
+ 
+     // Decrease stats for all non-best capture moves
+     for (const Move move : capturesSearched)
+-        capture_entry(captureHistory, pos, move, threats) << -malus * 1380 / 1024;
++        capture_entry(captureHistory, pos, move, pos.threats_by(ALL_PIECES))
++          << -malus * 1380 / 1024;
+ }
+ 
+ 
+@@ -2075,10 +2077,20 @@ void update_continuation_histories(Stack* ss, Piece pc, Square to, int bonus) {
+     constexpr int CMHCMultipliers[] = {95, 98, 113, 108, 123, 119};
+     int           positiveCount     = 0;
+ 
++    // Only update the first 2 continuation histories if we are in check. Without a bonus only the
++    // first entry changes, by its constant. The others are not written back, so that their cache
++    // lines stay valid for the other threads.
++    const int maxPly = !bonus ? 1 : ss->inCheck ? 2 : 6;
++
++    // Other threads write to these entries too, so they are often in the cache of another core.
++    // Request all of them before the first one is updated, so that the waits overlap.
++    for (const auto [i, weight] : conthist_bonuses)
++        if (i <= maxPly)
++            prefetch(&(*(ss - i)->continuationHistory)[pc][to]);
++
+     for (const auto [i, weight] : conthist_bonuses)
+     {
+-        // Only update the first 2 continuation histories if we are in check
+-        if (ss->inCheck && i > 2)
++        if (i > maxPly)
+             break;
+ 
+         if ((ss - i)->currentMove.is_ok())
+@@ -2098,16 +2110,21 @@ void update_continuation_histories(Stack* ss, Piece pc, Square to, int bonus) {
+ void update_quiet_histories(
+   const Position& pos, Stack* ss, Search::Worker& workerThread, Move move, int bonus) {
+ 
+-    Color us = pos.side_to_move();
++    const Color  us        = pos.side_to_move();
++    const Piece  pc        = pos.moved_piece(move);
++    const Square to        = move.to_sq();
++    auto&        pawnEntry = workerThread.sharedHistory.pawn_entry(pos)[pc][to];
++
++    prefetch(&pawnEntry);  // Shared like the continuation histories
++
+     workerThread.mainHistory[us][move.raw()] << bonus;  // Untuned to prevent duplicate effort
+ 
+     if (ss->ply < LOW_PLY_HISTORY_SIZE)
+         workerThread.lowPlyHistory[ss->ply][move.raw()] << bonus * 734 / 1024;
+ 
+-    update_continuation_histories(ss, pos.moved_piece(move), move.to_sq(), bonus * 795 / 1024);
++    update_continuation_histories(ss, pc, to, bonus * 795 / 1024);
+ 
+-    workerThread.sharedHistory.pawn_entry(pos)[pos.moved_piece(move)][move.to_sq()]
+-      << bonus * (bonus > -5 ? 1056 : 423) / 1024;
++    pawnEntry << bonus * (bonus > -5 ? 1056 : 423) / 1024;
+ }
+ }
+ 
