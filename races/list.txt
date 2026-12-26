@@ -1,8 +1,9 @@
-pO - ubuntu-24.04
-pO - ubuntu-24.04
-pO - ubuntu-24.04
-pickold pO ubuntu-24.04
-pickold pO ubuntu-24.04
-pickold pO ubuntu-24.04
-pO pL ubuntu-24.04
-pO pL ubuntu-24.04
+fetchboth rows ubuntu-24.04
+fetchboth rows ubuntu-24.04
+fetchboth rows ubuntu-24.04-arm
+fetchboth rows ubuntu-24.04-arm
+row_order accumulator ubuntu-24.04
+row_order accumulator ubuntu-24.04
+row_order accumulator ubuntu-24.04-arm
+threats - ubuntu-24.04
+threats - ubuntu-24.04
