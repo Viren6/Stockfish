@@ -1,18 +1,5 @@
-diff --git a/.gitignore b/.gitignore
-index a07e285f7..aec30f111 100644
---- a/.gitignore
-+++ b/.gitignore
-@@ -7,7 +7,7 @@ src/.stockfish*.cmd
- src/.stockfish*.cmd.tmp
- src/.depend
- src/temp_builds
--src/universal/network_dump.inc
-+src/universal/network_dump*.inc
- 
- # Built binary
- src/stockfish*
 diff --git a/scripts/net.sh b/scripts/net.sh
-index 76b4a7135..807c10a9b 100755
+index 76b4a7135..560935e0b 100755
 --- a/scripts/net.sh
 +++ b/scripts/net.sh
 @@ -12,7 +12,7 @@ if [ -z "$sha256sum" ]; then
@@ -24,44 +11,20 @@ index 76b4a7135..807c10a9b 100755
  }
  
  validate_network() {
-@@ -74,11 +74,20 @@ fetch_network() {
-   return 1
+@@ -75,6 +75,9 @@ fetch_network() {
  }
  
-+dump_network() {
-+    echo -n '"' > "$2"
-+    hexdump -v -e '"\\" "x" 1/1 "%02X"' "$(get_nnue_filename "$1")" >> "$2"
-+    echo -n '"' >> "$2"
-+}
-+
  fetch_network EvalFileDefaultName || exit 1
 +fetch_network EvalFileDefaultName2 || exit 1
 +fetch_network EvalFileDefaultName3 || exit 1
 +fetch_network EvalFileDefaultName4 || exit 1
  
  if [ "$1" = "0" ]; then
--    DUMP_FILE=universal/network_dump.inc
--    echo -n '"' > $DUMP_FILE
--    hexdump -v -e '"\\" "x" 1/1 "%02X"' "$(get_nnue_filename EvalFileDefaultName)" >> $DUMP_FILE
--    echo -n '"' >> $DUMP_FILE
-+    dump_network EvalFileDefaultName universal/network_dump.inc
-+    dump_network EvalFileDefaultName2 universal/network_dump2.inc
-+    dump_network EvalFileDefaultName3 universal/network_dump3.inc
-+    dump_network EvalFileDefaultName4 universal/network_dump4.inc
- fi
+     DUMP_FILE=universal/network_dump.inc
 diff --git a/src/Makefile b/src/Makefile
-index efdb73923..dfb0e057e 100644
+index efdb73923..94aa99d21 100644
 --- a/src/Makefile
 +++ b/src/Makefile
-@@ -1201,7 +1201,7 @@ universalclean:
- # cannot unlink; rmdir unlinks it without following it. No-op elsewhere.
- 	@find "$(TEMP_DIR)" -type l -exec rmdir {} + 2>/dev/null || true
- 	@rm -rf "$(TEMP_DIR)"
--	@rm -f universal/network_dump.inc
-+	@rm -f universal/network_dump.inc universal/network_dump[234].inc
- 
- # evaluation network (nnue)
- net:
 @@ -1405,7 +1405,7 @@ endif
  
  ifeq ($(UNIVERSAL_BUILD),false)
@@ -72,10 +35,18 @@ index efdb73923..dfb0e057e 100644
    endif
  endif
 diff --git a/src/engine.cpp b/src/engine.cpp
-index e116029d5..ff5c43c37 100644
+index e116029d5..ccc136976 100644
 --- a/src/engine.cpp
 +++ b/src/engine.cpp
-@@ -59,8 +59,10 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
+@@ -32,7 +32,6 @@
+ #include "evaluate.h"
+ #include "misc.h"
+ #include "nnue/network.h"
+-#include "nnue/nnue_common.h"
+ #include "numa.h"
+ #include "perft.h"
+ #include "position.h"
+@@ -59,8 +58,10 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
      binaryDirectory(path ? CommandLine::get_binary_directory(*path) : std::filesystem::path{}),
      numaContext(NumaConfig::from_system(DefaultNumaPolicy)),
      threads(),
@@ -88,7 +59,7 @@ index e116029d5..ff5c43c37 100644
  
      pos.set(StartFEN, false);
  
-@@ -135,9 +137,20 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
+@@ -135,9 +136,20 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
      options.add(  //
        "EvalFile", Option(EvalFileDefaultName, [this](const Option& o) {
            load_network(path_from_utf8(std::string(o)));
@@ -109,7 +80,7 @@ index e116029d5..ff5c43c37 100644
      resize_threads();
      dirty = false;
  }
-@@ -242,7 +255,21 @@ bool Engine::set_numa_config_from_option(const std::string& o) {
+@@ -242,7 +254,21 @@ bool Engine::set_numa_config_from_option(const std::string& o) {
  
  void Engine::resize_threads() {
      threads.wait_for_search_finished();
@@ -132,7 +103,7 @@ index e116029d5..ff5c43c37 100644
                  updateContext);
  
      // Reallocate the hash with the new threadpool size
-@@ -261,38 +288,59 @@ void Engine::set_ponderhit(bool b) { threads.main_manager()->ponder = b; }
+@@ -261,38 +287,59 @@ void Engine::set_ponderhit(bool b) { threads.main_manager()->ponder = b; }
  // network related
  
  void Engine::verify_network() const {
@@ -211,7 +182,7 @@ index e116029d5..ff5c43c37 100644
  
          // Another version at the same path may store the network differently.
          hash_combine(id, hash_string(engine_version_info()));
-@@ -302,27 +350,28 @@ LazyNumaReplicatedSystemWide<NN::Network> Engine::load_default_network() {
+@@ -302,27 +349,28 @@ LazyNumaReplicatedSystemWide<NN::Network> Engine::load_default_network() {
          hash_combine(id, hash_string(stringify(ARCH)));
  #endif
  
@@ -249,7 +220,7 @@ index e116029d5..ff5c43c37 100644
  
      return network_;
  }
-@@ -334,6 +383,29 @@ void Engine::load_network(const std::filesystem::path& file) {
+@@ -334,6 +382,29 @@ void Engine::load_network(const std::filesystem::path& file) {
      threads.ensure_network_replicated();
  }
  
@@ -280,7 +251,7 @@ index e116029d5..ff5c43c37 100644
      NN::Network::export_embedded(file);
  }
 diff --git a/src/engine.h b/src/engine.h
-index 2db5d779b..bbc1abcd3 100644
+index 2db5d779b..84373726c 100644
 --- a/src/engine.h
 +++ b/src/engine.h
 @@ -19,6 +19,7 @@
@@ -291,7 +262,15 @@ index 2db5d779b..bbc1abcd3 100644
  #include <functional>
  #include <filesystem>
  #include <map>
-@@ -96,7 +97,7 @@ class Engine {
+@@ -30,6 +31,7 @@
+ #include <variant>
+ #include <vector>
+ 
++#include "evaluate.h"
+ #include "misc.h"
+ #include "history.h"
+ #include "memory.h"
+@@ -96,7 +98,7 @@ class Engine {
      // network related
  
      void                              verify_network() const;
@@ -300,7 +279,7 @@ index 2db5d779b..bbc1abcd3 100644
      void                              load_network(const std::filesystem::path& file);
      void save_network(const std::optional<std::filesystem::path>& file);
  
-@@ -119,7 +120,7 @@ class Engine {
+@@ -119,7 +121,7 @@ class Engine {
      std::string                          thread_binding_information_as_string() const;
  
     private:
@@ -309,7 +288,7 @@ index 2db5d779b..bbc1abcd3 100644
  
      const std::filesystem::path binaryDirectory;
  
-@@ -132,6 +133,18 @@ class Engine {
+@@ -132,6 +134,18 @@ class Engine {
      TranspositionTable                                tt;
      Eval::NNUE::EvalFile                              networkFile;
      LazyNumaReplicatedSystemWide<Eval::NNUE::Network> network;
@@ -371,7 +350,7 @@ index aad98de17..313a5dd03 100644
  class Network;
  struct AccumulatorCaches;
 diff --git a/src/nnue/network.cpp b/src/nnue/network.cpp
-index eb339a2ad..58bf33720 100644
+index eb339a2ad..f5480917f 100644
 --- a/src/nnue/network.cpp
 +++ b/src/nnue/network.cpp
 @@ -23,6 +23,7 @@
@@ -382,52 +361,32 @@ index eb339a2ad..58bf33720 100644
  #include <vector>
  #include <filesystem>
  
-@@ -45,19 +46,42 @@
- //     const unsigned char        gEmbeddedNNUEData[];  // a pointer to the embedded data
- //     const unsigned char *const gEmbeddedNNUEEnd;     // a marker to the end
- //     const unsigned int         gEmbeddedNNUESize;    // the size of the embedded file
-+// and the others the same with NNUE2 to NNUE4. The first one has to stay the first in the file:
-+// universal/patch_x86_slice.sh looks for its first bytes, which are the same in most of the others.
- // Note that this does not work in Microsoft Visual Studio.
- #if !defined(UNIVERSAL_BINARY) && !defined(_MSC_VER) && !defined(NNUE_EMBEDDING_OFF)
- INCBIN(EmbeddedNNUE, EvalFileDefaultName);
+@@ -60,6 +61,24 @@ const unsigned char gEmbeddedNNUEData[1] = {0x0};
+ const unsigned int  gEmbeddedNNUESize    = 1;
+ #endif
+ 
++// The other networks have the same variables with the names NNUE2 to NNUE4. Programs that do not
++// embed them look for the files. Universal binaries are among these, as they have to stay smaller
++// than 150 MB (see scripts/check_universal.sh), and so are all programs for Macs: the universal one
++// is made of the usual build for Apple silicon, and the linker crashes with four networks for Intel.
++#if !defined(UNIVERSAL_BINARY) && !defined(_MSC_VER) && !defined(NNUE_EMBEDDING_OFF) \
++  && !defined(__APPLE__)
 +INCBIN(EmbeddedNNUE2, EvalFileDefaultName2);
 +INCBIN(EmbeddedNNUE3, EvalFileDefaultName3);
 +INCBIN(EmbeddedNNUE4, EvalFileDefaultName4);
- #elif defined(UNIVERSAL_BINARY_MACOS_X86_SLICE)
- // Determined at runtime, see universal/nnue_embed.cpp
- extern const unsigned char* const gEmbeddedNNUEData;
- extern const unsigned int         gEmbeddedNNUESize;
-+const unsigned char               gEmbeddedNNUE2Data[1] = {0x0};
-+const unsigned int                gEmbeddedNNUE2Size    = 0;
-+const unsigned char               gEmbeddedNNUE3Data[1] = {0x0};
-+const unsigned int                gEmbeddedNNUE3Size    = 0;
-+const unsigned char               gEmbeddedNNUE4Data[1] = {0x0};
-+const unsigned int                gEmbeddedNNUE4Size    = 0;
- #elif defined(UNIVERSAL_BINARY)
- extern const unsigned char gEmbeddedNNUEData[];
- extern const unsigned int  gEmbeddedNNUESize;
-+extern const unsigned char gEmbeddedNNUE2Data[];
-+extern const unsigned int  gEmbeddedNNUE2Size;
-+extern const unsigned char gEmbeddedNNUE3Data[];
-+extern const unsigned int  gEmbeddedNNUE3Size;
-+extern const unsigned char gEmbeddedNNUE4Data[];
-+extern const unsigned int  gEmbeddedNNUE4Size;
- #else
--const unsigned char gEmbeddedNNUEData[1] = {0x0};
--const unsigned int  gEmbeddedNNUESize    = 1;
-+const unsigned char gEmbeddedNNUEData[1]  = {0x0};
-+const unsigned int  gEmbeddedNNUESize     = 1;
++#else
 +const unsigned char gEmbeddedNNUE2Data[1] = {0x0};
 +const unsigned int  gEmbeddedNNUE2Size    = 1;
 +const unsigned char gEmbeddedNNUE3Data[1] = {0x0};
 +const unsigned int  gEmbeddedNNUE3Size    = 1;
 +const unsigned char gEmbeddedNNUE4Data[1] = {0x0};
 +const unsigned int  gEmbeddedNNUE4Size    = 1;
- #endif
++#endif
++
  
+ namespace Stockfish::Eval::NNUE {
  
-@@ -83,7 +107,7 @@ bool read_parameters(std::istream& stream, T& reference) {
+@@ -83,7 +102,7 @@ bool read_parameters(std::istream& stream, T& reference) {
  void Network::export_embedded(const std::optional<fs::path>& filename) {
      if (has_embedded() && gEmbeddedNNUESize)
      {
@@ -436,7 +395,7 @@ index eb339a2ad..58bf33720 100644
          std::ofstream stream(actualFilename, std::ios::binary);
          stream.write(reinterpret_cast<const char*>(gEmbeddedNNUEData),
                       std::streamsize(gEmbeddedNNUESize));
-@@ -109,8 +133,8 @@ void Network::load(const fs::path& rootDirectory, fs::path evalfilePath, EvalFil
+@@ -109,8 +128,8 @@ void Network::load(const fs::path& rootDirectory, fs::path evalfilePath, EvalFil
      if (evalfilePath.empty())
          evalfilePath = evalFile.defaultName;
  
@@ -447,7 +406,7 @@ index eb339a2ad..58bf33720 100644
  
      for (const auto& directory : dirs)
          if (evalFile.current != evalfilePath)
-@@ -171,7 +195,8 @@ void Network::verify(const std::function<void(std::string_view)>& f,
+@@ -171,7 +190,8 @@ void Network::verify(const std::function<void(std::string_view)>& f,
                "Network evaluation parameters compatible with the engine must be available.";
              std::string msg2 =
                "The network file " + evalfilePath.string() + " was not loaded successfully.";
@@ -457,7 +416,7 @@ index eb339a2ad..58bf33720 100644
                                 "including the directory name, to the network file.";
              std::string msg4 = "The default net can be downloaded from: "
                                 "https://tests.stockfishchess.org/api/nn/"
-@@ -237,7 +262,8 @@ void Network::load_external(const fs::path& dir, const fs::path& evalfilePath, E
+@@ -237,7 +257,8 @@ void Network::load_external(const fs::path& dir, const fs::path& evalfilePath, E
  }
  
  
@@ -467,7 +426,7 @@ index eb339a2ad..58bf33720 100644
      // C++ way to prepare a buffer for a memory stream
      class MemoryBuffer: public std::basic_streambuf<char> {
         public:
-@@ -252,13 +278,23 @@ void Network::load_internal(EvalFile& evalFile) {
+@@ -252,13 +273,23 @@ void Network::load_internal(EvalFile& evalFile) {
          return;
  #endif
  
@@ -510,7 +469,7 @@ index 81c26334a..5116eaaa0 100644
     private:
      void initialize();
 diff --git a/src/nnue/nnue_accumulator.cpp b/src/nnue/nnue_accumulator.cpp
-index 36208a313..d9bf9e40d 100644
+index 36208a313..e69d4ee9e 100644
 --- a/src/nnue/nnue_accumulator.cpp
 +++ b/src/nnue/nnue_accumulator.cpp
 @@ -75,6 +75,12 @@ void AccumulatorStack::reset() noexcept {
@@ -519,8 +478,8 @@ index 36208a313..d9bf9e40d 100644
  
 +// For another network: nothing is computed any more, but the moves are still there
 +void AccumulatorStack::forget() noexcept {
-+    for (usize i = 0; i < size; ++i)
-+        accumulators[i].computed.fill(false);
++    for (auto& st : accumulators)
++        st.computed.fill(false);
 +}
 +
  Dirties& AccumulatorStack::push(const Position& pos) noexcept {
@@ -740,45 +699,3 @@ index d93f0ad47..e042f2916 100644
  
      auto cbegin() const noexcept { return threads.cbegin(); }
      auto begin() noexcept { return threads.begin(); }
-diff --git a/src/universal/nnue_embed.cpp b/src/universal/nnue_embed.cpp
-index c178b1873..faf46ef66 100644
---- a/src/universal/nnue_embed.cpp
-+++ b/src/universal/nnue_embed.cpp
-@@ -83,4 +83,37 @@ const unsigned int padding = 1;  // trailing NUL byte
-     #endif
- extern const unsigned int gEmbeddedNNUESize = sizeof(gEmbeddedNNUEData) - padding;
- 
-+extern const unsigned char gEmbeddedNNUE2Data[] =
-+    #ifdef __has_embed
-+  {
-+        #embed EvalFileDefaultName2
-+};
-+    #else
-+        #include "network_dump2.inc"
-+  ;
-+    #endif
-+extern const unsigned int gEmbeddedNNUE2Size = sizeof(gEmbeddedNNUE2Data) - padding;
-+
-+extern const unsigned char gEmbeddedNNUE3Data[] =
-+    #ifdef __has_embed
-+  {
-+        #embed EvalFileDefaultName3
-+};
-+    #else
-+        #include "network_dump3.inc"
-+  ;
-+    #endif
-+extern const unsigned int gEmbeddedNNUE3Size = sizeof(gEmbeddedNNUE3Data) - padding;
-+
-+extern const unsigned char gEmbeddedNNUE4Data[] =
-+    #ifdef __has_embed
-+  {
-+        #embed EvalFileDefaultName4
-+};
-+    #else
-+        #include "network_dump4.inc"
-+  ;
-+    #endif
-+extern const unsigned int gEmbeddedNNUE4Size = sizeof(gEmbeddedNNUE4Data) - padding;
-+
- #endif

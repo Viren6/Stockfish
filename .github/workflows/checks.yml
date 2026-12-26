@@ -14,7 +14,21 @@ concurrency:
 env:
   BASE: 081a29c11188417690398143f650d58d10aa2cf4
 jobs:
+  nets: # each network is fetched once and kept for all jobs and later runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - id: c
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with: { path: nets, key: nets-36f9fbc7c134-c4ea7c94357a-f40090073e75-891665d6141b, enableCrossOsArchive: true }
+      - if: steps.c.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p nets && cd nets
+          for n in 36f9fbc7c134 c4ea7c94357a f40090073e75 891665d6141b; do f=nn-$n.nnue
+            for u in https://github.com/official-stockfish/networks/raw/master https://tests.stockfishchess.org/api/nn; do [ -s $f ] || curl -sfL --max-time 300 $u/$f -o $f || rm -f $f; done
+            [ "$(sha256sum $f | cut -c1-12)" = $n ] || exit 1; done
   linux:
+    needs: nets
     name: ${{ matrix.c.k }} ${{ matrix.c.p }}
     runs-on: ${{ matrix.c.os || 'ubuntu-24.04' }}
     timeout-minutes: 180
@@ -42,6 +56,9 @@ jobs:
           - { k: ubsan, p: 0, n: 3 }
           - { k: ubsan, p: 1, n: 3 }
           - { k: ubsan, p: 2, n: 3 }
+          - { k: asan, p: 0, n: 3 }
+          - { k: asan, p: 1, n: 3 }
+          - { k: asan, p: 2, n: 3 }
           - { k: tsan, p: 0, n: 4 }
           - { k: tsan, p: 1, n: 4 }
           - { k: tsan, p: 2, n: 4 }
@@ -55,8 +72,11 @@ jobs:
           sudo apt-get update -q > /dev/null
           if [ "$(uname -m)" = x86_64 ]; then sudo apt-get install -yq g++-multilib expect > /dev/null; else sudo apt-get install -yq clang expect > /dev/null; fi
           sudo sysctl -w vm.mmap_rnd_bits=28 || true
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with: { path: nets, key: nets-36f9fbc7c134-c4ea7c94357a-f40090073e75-891665d6141b, enableCrossOsArchive: true }
       - run: bash check.sh ${{ matrix.c.k }} ${{ matrix.c.p }} ${{ matrix.c.n }}
   compilers:
+    needs: nets
     name: ${{ matrix.c.i }} ${{ matrix.c.p }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
@@ -80,8 +100,11 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with: { repository: official-stockfish/Stockfish, ref: "${{ env.BASE }}", path: tree, persist-credentials: false }
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with: { path: nets, key: nets-36f9fbc7c134-c4ea7c94357a-f40090073e75-891665d6141b, enableCrossOsArchive: true }
       - run: LABEL=${{ matrix.c.i }} CXX_NAME=${{ matrix.c.x || 'clang++' }} bash check.sh ${{ matrix.c.k }} ${{ matrix.c.p }} ${{ matrix.c.n }}
   includes:
+    needs: nets
     name: includes ${{ matrix.c.p }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -97,8 +120,11 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with: { repository: official-stockfish/Stockfish, ref: "${{ env.BASE }}", path: tree, persist-credentials: false }
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with: { path: nets, key: nets-36f9fbc7c134-c4ea7c94357a-f40090073e75-891665d6141b, enableCrossOsArchive: true }
       - run: bash check.sh iwyu ${{ matrix.c.p }} ${{ matrix.c.n }}
   mac:
+    needs: nets
     name: ${{ matrix.c.k }} ${{ matrix.c.p }}
     runs-on: ${{ matrix.c.os }}
     timeout-minutes: 150
@@ -116,8 +142,11 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with: { repository: official-stockfish/Stockfish, ref: "${{ env.BASE }}", path: tree, persist-credentials: false }
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with: { path: nets, key: nets-36f9fbc7c134-c4ea7c94357a-f40090073e75-891665d6141b, enableCrossOsArchive: true }
       - run: bash check.sh ${{ matrix.c.k }} ${{ matrix.c.p }} ${{ matrix.c.n }}
   msvc:
+    needs: nets
     name: msvc ${{ matrix.c.p }}
     runs-on: windows-latest
     timeout-minutes: 180
@@ -137,9 +166,12 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with: { repository: official-stockfish/Stockfish, ref: "${{ env.BASE }}", path: tree, persist-credentials: false }
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with: { path: nets, key: nets-36f9fbc7c134-c4ea7c94357a-f40090073e75-891665d6141b, enableCrossOsArchive: true }
       - shell: bash
         run: bash check.sh msvc ${{ matrix.c.p }} ${{ matrix.c.n }}
   mingw:
+    needs: nets
     name: mingw ${{ matrix.c.p }}
     runs-on: windows-latest
     timeout-minutes: 180
@@ -160,4 +192,6 @@ jobs:
         with: { repository: official-stockfish/Stockfish, ref: "${{ env.BASE }}", path: tree, persist-credentials: false }
       - uses: msys2/setup-msys2@e9898307ac31d1a803454791be09ab9973336e1c # v2.31.1
         with: { msystem: MINGW64, install: mingw-w64-x86_64-gcc make git patch }
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with: { path: nets, key: nets-36f9fbc7c134-c4ea7c94357a-f40090073e75-891665d6141b, enableCrossOsArchive: true }
       - run: bash check.sh mingw ${{ matrix.c.p }} ${{ matrix.c.n }}

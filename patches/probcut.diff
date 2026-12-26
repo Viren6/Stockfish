@@ -1,5 +1,5 @@
 diff --git a/src/search.cpp b/src/search.cpp
-index b62348390..4fbb7b43f 100644
+index b62348390..8b39f49a8 100644
 --- a/src/search.cpp
 +++ b/src/search.cpp
 @@ -1188,7 +1188,6 @@ Value Search::Worker::search(
@@ -10,13 +10,14 @@ index b62348390..4fbb7b43f 100644
  
          while ((move = mp.next_move()) != Move::none())
          {
-@@ -1203,11 +1202,28 @@ Value Search::Worker::search(
+@@ -1203,11 +1202,29 @@ Value Search::Worker::search(
              // Perform a preliminary qsearch to verify that the move holds
              value = -qsearch<NonPV>(pos, ss + 1, -probCutBeta, -probCutBeta + 1);
  
 -            // If the qsearch held, perform the regular search
 +            // If the qsearch held, perform the regular search. The depth is one ply more for the
-+            // ttMove, and less the further the qsearch is above the ProbCut beta.
++            // ttMove, and less the further the qsearch is above the ProbCut beta: far enough above
++            // it, the qsearch alone decides.
 +            Depth baseDepth    = std::max(depth - (improving ? 5 : 3) + (move == ttData.move), 0);
 +            Depth R            = std::clamp((value - probCutBeta) / 330, 0, baseDepth);
 +            Depth probCutDepth = baseDepth - R;

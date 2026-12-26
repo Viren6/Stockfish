@@ -1,5 +1,5 @@
 diff --git a/src/search.cpp b/src/search.cpp
-index b62348390..ff8b30bf3 100644
+index b62348390..d2c8720fd 100644
 --- a/src/search.cpp
 +++ b/src/search.cpp
 @@ -31,6 +31,7 @@
@@ -10,15 +10,17 @@ index b62348390..ff8b30bf3 100644
  #include <utility>
  
  #include "bitboard.h"
-@@ -619,19 +620,33 @@ bool Search::Worker::iterative_deepening() {
+@@ -619,19 +620,36 @@ bool Search::Worker::iterative_deepening() {
              double reduction =
                (1.468 + mainThread->previousTimeReduction) / (2.284 * timeReduction);
  
--            // Age out and update PV variability metric
++            // How many threads hold the same best move at this moment?
 +            std::unordered_map<Move, int, Move::MoveHash> votes;
-+            int                                           voters = 0, agree = 0;
 +
-+            // Age out and update PV variability metric. How many threads hold the same move now?
++            int voters = 0;
++            int agree  = 0;
++
+             // Age out and update PV variability metric
              totBestMoveChanges /= 2;
              for (auto&& th : threads)
              {
@@ -46,7 +48,7 @@ index b62348390..ff8b30bf3 100644
              double totalTime = mainThread->tm.optimum() * fallingEval * reduction
                               * bestMoveInstability * highBestMoveEffort;
  
-@@ -1579,11 +1594,15 @@ moves_loop:  // When in check, search starts here
+@@ -1579,11 +1597,15 @@ moves_loop:  // When in check, search starts here
                  assert((ss + 1)->pv);
                  rm.update_pv(value, alpha, beta, selDepth, *(ss + 1)->pv);
  

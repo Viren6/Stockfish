@@ -1,15 +1,14 @@
 diff --git a/src/search.cpp b/src/search.cpp
-index b62348390..4ca9c1ac3 100644
+index b62348390..4408da5d3 100644
 --- a/src/search.cpp
 +++ b/src/search.cpp
-@@ -970,9 +970,11 @@ Value Search::Worker::search(
+@@ -970,9 +970,10 @@ Value Search::Worker::search(
      improving                = ss->staticEval > (ss - 2)->staticEval;
      opponentWorsening        = staticEvalDiff > 0;
  
 -    // Hindsight adjustment of reductions based on static evaluation difference
 +    // Hindsight adjustment of reductions based on static evaluation difference.
-+    // The deeper the parent reduced the move, the more its reduced search can
-+    // distort this node, so the compensation grows with the size of the reduction.
++    // Large reductions distort this node more, so more is given back.
      if (priorReduction >= 3 && !opponentWorsening)
 -        depth++;
 +        depth += std::min(priorReduction / 3, 2);

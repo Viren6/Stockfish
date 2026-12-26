@@ -1,0 +1,70 @@
+diff --git a/src/history.h b/src/history.h
+index 3e3c46aca..158428008 100644
+--- a/src/history.h
++++ b/src/history.h
+@@ -195,14 +195,18 @@ struct ContinuationHistoryBlock {
+ struct SharedHistories {
+     SharedHistories(usize threadCount) :
+         correctionHistory(threadCount),
+-        continuationHistoryBlock(make_unique_large_page<ContinuationHistoryBlock>()),
+-        pawnHistory(threadCount) {
++        pawnHistory(threadCount),
++        continuationHistoryParts(threadCount > 8 ? threadCount / 2 : 1),
++        continuationHistoryBlocks(
++          make_unique_large_page<ContinuationHistoryBlock[]>(continuationHistoryParts)) {
+         assert((threadCount & (threadCount - 1)) == 0 && threadCount != 0);
+         sizeMinus1         = correctionHistory.get_size() - 1;
+         pawnHistSizeMinus1 = pawnHistory.get_size() - 1;
+     }
+ 
+-    auto& continuationHistory() { return continuationHistoryBlock->table; }
++    auto& continuationHistory(usize numaThreadIdx) {
++        return continuationHistoryBlocks[numaThreadIdx & (continuationHistoryParts - 1)].table;
++    }
+ 
+     usize get_size() const { return sizeMinus1 + 1; }
+ 
+@@ -236,9 +240,13 @@ struct SharedHistories {
+         return correctionHistory[pos.non_pawn_key(c) & sizeMinus1];
+     }
+ 
+-    UnifiedCorrectionHistory               correctionHistory;
+-    LargePagePtr<ContinuationHistoryBlock> continuationHistoryBlock;
+-    PawnHistory                            pawnHistory;
++    UnifiedCorrectionHistory correctionHistory;
++    PawnHistory              pawnHistory;
++
++    // Threads that write to the same entries slow each other down, so in groups of more than eight
++    // only every two of them share a continuation history
++    const usize                              continuationHistoryParts;
++    LargePagePtr<ContinuationHistoryBlock[]> continuationHistoryBlocks;
+ 
+ 
+    private:
+diff --git a/src/search.cpp b/src/search.cpp
+index b62348390..f0a3101e7 100644
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -305,7 +305,7 @@ Search::Worker::Worker(SharedState&                   sharedState,
+                        NumaReplicatedAccessToken      token) :
+     // Unpack the SharedState struct into member variables
+     sharedHistory(sharedState.sharedHistories.at(token.get_numa_index())),
+-    continuationHistory(sharedHistory.continuationHistory()),
++    continuationHistory(sharedHistory.continuationHistory(numaThreadId)),
+     threadIdx(threadId),
+     numaThreadIdx(numaThreadId),
+     numaTotal(numaTotalThreads),
+@@ -810,11 +810,11 @@ void Search::Worker::clear() {
+     captureHistory.fill(-731);
+ 
+     // Each thread clears its part of the dynamically-sized shared histories.
+-    // The constant-size continuation history is initialized by thread 0 of each NUMA node.
++    // Each continuation history is initialized by the first thread that uses it.
+     sharedHistory.correctionHistory.clear_range(-5, numaThreadIdx, numaTotal);
+     sharedHistory.pawnHistory.clear_range(-1292, numaThreadIdx, numaTotal);
+ 
+-    if (numaThreadIdx == 0)
++    if (numaThreadIdx < sharedHistory.continuationHistoryParts)
+         for (bool inCheck : {false, true})
+             for (StatsType c : {NoCaptures, Captures})
+                 for (auto& to : continuationHistory[inCheck][c])

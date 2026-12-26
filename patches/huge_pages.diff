@@ -1,5 +1,5 @@
 diff --git a/src/shm_unix.h b/src/shm_unix.h
-index 5b716eb91..87247fd0c 100644
+index 5b716eb91..9c62e963f 100644
 --- a/src/shm_unix.h
 +++ b/src/shm_unix.h
 @@ -68,6 +68,22 @@ inline void* map_shared(int fd, usize size) noexcept {
@@ -7,7 +7,7 @@ index 5b716eb91..87247fd0c 100644
  }
  
 +#if defined(__linux__)
-+constexpr usize HugePageSize = 2 * 1024 * 1024;
++constexpr usize HugePage2M = 2 * 1024 * 1024;
 +
 +// Moves shared memory to huge pages. One request for all of it ends at the first huge page that
 +// the kernel has no free memory for, and all the rest would stay on small pages. In that case the
@@ -17,8 +17,8 @@ index 5b716eb91..87247fd0c 100644
 +    if (madvise(mem, size, MADV_COLLAPSE) == 0 || errno == EINVAL)
 +        return;
 +
-+    for (usize i = 0; i < size; i += HugePageSize)
-+        (void) madvise(mem + i, HugePageSize, MADV_COLLAPSE);
++    for (usize i = 0; i < size; i += HugePage2M)
++        (void) madvise(mem + i, HugePage2M, MADV_COLLAPSE);
 +}
 +#endif
 +
@@ -32,7 +32,7 @@ index 5b716eb91..87247fd0c 100644
 +#if defined(__linux__)
 +    // Up to the end of the last huge page
 +    static constexpr usize MappedSize =
-+      (sizeof(T) + detail::HugePageSize - 1) / detail::HugePageSize * detail::HugePageSize;
++      (sizeof(T) + detail::HugePage2M - 1) / detail::HugePage2M * detail::HugePage2M;
 +#else
 +    static constexpr usize MappedSize = sizeof(T);
 +#endif
@@ -49,7 +49,7 @@ index 5b716eb91..87247fd0c 100644
      }
  
      SharedMemory(const SharedMemory&)            = delete;
-@@ -519,38 +543,37 @@ class SharedMemory {
+@@ -519,38 +543,38 @@ class SharedMemory {
                  unlink(temp_path);
  #endif
  
@@ -77,13 +77,12 @@ index 5b716eb91..87247fd0c 100644
 -                // Collapse before writing, to avoid faulting in and then copying every small page.
 -                // Empty memory cannot be collapsed, so touch each huge page first.
 -                for (usize i = 0; i < sizeof(T); i += 2 * 1024 * 1024)
--                    reinterpret_cast<char*>(mapped_mem)[i] = 0;
--
--                (void) madvise(mapped_mem, sizeof(T), MADV_COLLAPSE);
 +            // Empty memory cannot be collapsed, so touch each huge page first
-+            for (usize i = 0; creator && i < MappedSize; i += detail::HugePageSize)
-+                reinterpret_cast<char*>(mapped_mem)[i] = 0;
-+
++            if (creator)
++                for (usize i = 0; i < MappedSize; i += detail::HugePage2M)
+                     reinterpret_cast<char*>(mapped_mem)[i] = 0;
+ 
+-                (void) madvise(mapped_mem, sizeof(T), MADV_COLLAPSE);
 +            // The creator does this before writing, to avoid faulting in and then copying every
 +            // small page. The processes that join later request the huge pages that were not
 +            // available before, as the memory lives as long as any process uses it.

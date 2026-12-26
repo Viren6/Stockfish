@@ -1,8 +1,22 @@
 diff --git a/src/tt.cpp b/src/tt.cpp
-index 9302b7b50..ba301b3d7 100644
+index 9302b7b50..3f6f63b41 100644
 --- a/src/tt.cpp
 +++ b/src/tt.cpp
-@@ -35,61 +35,6 @@
+@@ -20,6 +20,7 @@
+ 
+ #include <algorithm>
+ #include <cassert>
++#include <cmath>
+ #include <cstdlib>
+ #include <cstring>
+ #include <iostream>
+@@ -29,67 +30,11 @@
+ #include "bitboard.h"
+ #include "memory.h"
+ #include "misc.h"
+-#include "syzygy/tbprobe.h"
+ #include "thread.h"
+ 
  namespace Stockfish {
  
  
@@ -64,7 +78,7 @@ index 9302b7b50..ba301b3d7 100644
  // A TranspositionTable is an array of Cluster, of size clusterCount. Each
  // cluster consists of ClusterSize number of TTEntry. Each non-empty TTEntry
  // contains information on exactly one position. The size of a Cluster should
-@@ -103,74 +48,59 @@ static constexpr u64 KeyMask     = (1ULL << KeyBits) - 1;
+@@ -103,74 +48,62 @@ static constexpr u64 KeyMask     = (1ULL << KeyBits) - 1;
  struct Cluster {
      // keys contains the low 21 bits of the Zobrist keys of the 3 TT entries in this cluster,
      // packed together into 63 bits of an u64
@@ -96,7 +110,7 @@ index 9302b7b50..ba301b3d7 100644
 +        return;
 +    }
 +
-+    TTEntry old = cluster->entry[index];
++    const TTEntry old = cluster->entry[index];
  
      // Preserve the old ttmove if we don't have a new one
 -    if (m || keyDiff)
@@ -124,7 +138,8 @@ index 9302b7b50..ba301b3d7 100644
      }
  
 +    // Otherwise only the ttmove is new
-+    old.set_move(entry.move());
++    TTEntry updated = old;
++    updated.set_move(entry.move());
 +
      // Secondary aging. Important for elementary mate finding.
      // (*Scaler) Secondary aging on entries relevant to singular extensions
@@ -141,14 +156,16 @@ index 9302b7b50..ba301b3d7 100644
 -}
 +    if (old.depth8() + DEPTH_NONE >= 5 && old.bound() != BOUND_EXACT
 +        && std::abs(old.value()) < VALUE_INFINITE && is_decisive(old.value()))
-+        old.lower_depth(1);
++        updated.lower_depth(1);
  
 -// Returns this entry's age. We count generations like clocks count hours,
 -// i.e. we require 0 - 1 == 31. Unsigned subtraction guarantees the required
 -// borrowing regardless of the upper pv/bound bits.
 -u8 TTEntry::relative_age(const u8 curr_generation) const {
 -    return (curr_generation - genBound8) & GENERATION_MASK;
-+    cluster->entry[index] = old;
++    // Do not take the cache line away from other threads for nothing
++    if (updated != old)
++        cluster->entry[index] = updated;
  }
  
 -
@@ -169,7 +186,7 @@ index 9302b7b50..ba301b3d7 100644
  }
  
  
-@@ -245,8 +175,10 @@ int TranspositionTable::hashfull(int maxAge) const {
+@@ -245,8 +178,10 @@ int TranspositionTable::hashfull(int maxAge) const {
      int cnt = 0;
      for (int i = 0; i < 1000; ++i)
          for (int j = 0; j < ClusterSize; ++j)
@@ -182,7 +199,7 @@ index 9302b7b50..ba301b3d7 100644
  
      return cnt / ClusterSize;
  }
-@@ -255,8 +187,8 @@ int TranspositionTable::hashfull(int maxAge) const {
+@@ -255,8 +190,8 @@ int TranspositionTable::hashfull(int maxAge) const {
  // Must be called at the beginning of each root search to track entry aging
  void TranspositionTable::new_search() {
      ++generation8;
@@ -193,7 +210,7 @@ index 9302b7b50..ba301b3d7 100644
  }
  
  
-@@ -272,7 +204,6 @@ u8 TranspositionTable::generation() const { return generation8; }
+@@ -272,7 +207,6 @@ u8 TranspositionTable::generation() const { return generation8; }
  std::tuple<bool, TTData, TTWriter> TranspositionTable::probe(const Key key) const {
  
      Cluster* const cluster = get_cluster(key);
@@ -201,7 +218,7 @@ index 9302b7b50..ba301b3d7 100644
      const u64      key21   = key & KeyMask;  // Use the low 21 bits as key inside the cluster
  
      constexpr u64 KeyLsb  = 1ULL | (1ULL << KeyBits) | (1ULL << 2 * KeyBits);
-@@ -289,20 +220,28 @@ std::tuple<bool, TTData, TTWriter> TranspositionTable::probe(const Key key) cons
+@@ -289,20 +223,28 @@ std::tuple<bool, TTData, TTWriter> TranspositionTable::probe(const Key key) cons
          static_assert(KeyBits == 21, "Index computation below assumes KeyBits == 21");
          const int i = (int(lsb(matches)) >> 4) - 1;
          // This gap is the main place for read races.
@@ -236,7 +253,7 @@ index 9302b7b50..ba301b3d7 100644
          {
              replace      = i;
 diff --git a/src/tt.h b/src/tt.h
-index 6aa979a2f..954db5f1e 100644
+index 6aa979a2f..e8edec6a6 100644
 --- a/src/tt.h
 +++ b/src/tt.h
 @@ -19,6 +19,8 @@
@@ -248,7 +265,7 @@ index 6aa979a2f..954db5f1e 100644
  #include <tuple>
  
  #include "misc.h"
-@@ -41,8 +43,57 @@ struct Cluster;
+@@ -41,8 +43,59 @@ struct Cluster;
  // writes to the global table.
  
  
@@ -282,7 +299,7 @@ index 6aa979a2f..954db5f1e 100644
 +    }
 +
 +    int   depth8() const { return u8(data); }
-+    u8    generation() const { return (data >> 8) & GENERATION_MASK; }
++    u8    generation() const { return u8(data >> 8) & GENERATION_MASK; }
 +    Bound bound() const { return Bound((data >> 13) & 3); }
 +    bool  is_pv() const { return (data >> 15) & 1; }
 +    Move  move() const { return Move(u16(data >> 16)); }
@@ -294,6 +311,8 @@ index 6aa979a2f..954db5f1e 100644
 +    int relative_age(u8 curr_generation) const {
 +        return (curr_generation - generation()) & GENERATION_MASK;
 +    }
++
++    bool operator!=(TTEntry other) const { return data != other.data; }
 +
 +    void set_move(Move m) { data = (data & ~(0xFFFFULL << 16)) | u64(m.raw()) << 16; }
 +    void lower_depth(int penalty) { data -= std::min(depth8(), penalty); }
@@ -308,7 +327,7 @@ index 6aa979a2f..954db5f1e 100644
  struct TTData {
      Move  move;
      Value value, eval;
-@@ -69,14 +120,26 @@ struct TTData {
+@@ -69,14 +122,26 @@ struct TTData {
  // important than the old.
  struct TTWriter {
     public:
@@ -338,7 +357,7 @@ index 6aa979a2f..954db5f1e 100644
  };
  
  
-@@ -107,7 +170,7 @@ class TranspositionTable {
+@@ -107,7 +172,7 @@ class TranspositionTable {
      // `probe(key)` is the primary method: given a board position, we lookup
      //  its entry in the table, and return a tuple of:
      //   1) whether the entry already had data on this position
@@ -347,7 +366,7 @@ index 6aa979a2f..954db5f1e 100644
      //   3) a writer object to the entry
      std::tuple<bool, TTData, TTWriter> probe(const Key key) const;
  
-@@ -115,8 +178,6 @@ class TranspositionTable {
+@@ -115,8 +180,6 @@ class TranspositionTable {
      Cluster* get_cluster(const Key key) const;
  
     private:

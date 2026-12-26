@@ -1,5 +1,18 @@
+diff --git a/src/movegen.cpp b/src/movegen.cpp
+index 6e92c5344..d8b213f21 100644
+--- a/src/movegen.cpp
++++ b/src/movegen.cpp
+@@ -236,6 +236,8 @@ Move* generate(const Position& pos, Move* moveList) {
+     static_assert(Type != ALL, "Unsupported type in generate()");
+     assert((Type == EVASIONS) == bool(pos.checkers()));
+ 
++    pos.ensure_check_info();
++
+     const Color  us  = pos.side_to_move();
+     const Square ksq = pos.square<KING>(us);
+     Bitboard     target;
 diff --git a/src/position.cpp b/src/position.cpp
-index ea0bd4f5b..d2862106e 100644
+index ea0bd4f5b..828417531 100644
 --- a/src/position.cpp
 +++ b/src/position.cpp
 @@ -557,9 +557,9 @@ void Position::set_castling_right(Color c, Square rfrom) {
@@ -37,7 +50,16 @@ index ea0bd4f5b..d2862106e 100644
  
      for (Bitboard b = pieces(); b;)
      {
-@@ -837,11 +836,9 @@ bool Position::legal(Move m) const {
+@@ -777,6 +776,8 @@ bool Position::legal(Move m) const {
+     Square to   = m.to_sq();
+     Piece  pc   = moved_piece(m);
+ 
++    ensure_check_info();
++
+     // Use a slower but simpler function for uncommon cases
+     if (m.type_of() != NORMAL)
+         return MoveList<ALL>(*this).contains(m);
+@@ -837,11 +838,9 @@ bool Position::legal(Move m) const {
  }
  
  
@@ -52,16 +74,16 @@ index ea0bd4f5b..d2862106e 100644
  
      Square from = m.from_sq();
      Square to   = m.to_sq();
-@@ -1018,6 +1015,8 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -1018,6 +1017,8 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
              // If there are no pawns attacking the ep square, ep is not possible.
              if (pawns)
              {
-+                assert(previousSt->checkSquares[KNIGHT]);  // computed by gives_check()
++                assert(previousSt->checkSquares[KNIGHT]);  // see ensure_check_info()
 +
                  Square   ksq         = square<KING>(them);
                  Bitboard notBlockers = ~previousSt->blockersForKing[them];
                  bool     noDiscovery = (from & notBlockers) || file_of(from) == file_of(ksq);
-@@ -1115,8 +1114,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -1115,8 +1116,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
      // Calculate checkers bitboard (if move gives check)
      st->checkersBB = givesCheck ? attackers_to(square<KING>(them)) & pieces(us) : 0;
  
@@ -71,7 +93,7 @@ index ea0bd4f5b..d2862106e 100644
  
      st->piecePlacement = pack_pieces(board);
  
-@@ -1575,7 +1573,7 @@ void Position::do_null_move() {
+@@ -1575,7 +1575,7 @@ void Position::do_null_move() {
  
      sideToMove = ~sideToMove;
  
@@ -80,56 +102,38 @@ index ea0bd4f5b..d2862106e 100644
  
      st->repetition = 0;
  
-@@ -1618,6 +1616,25 @@ bool Position::see_ge(Move m, int threshold) const {
-         return true;
- 
-     assert(color_of(piece_on(from)) == sideToMove);
-+
-+    // Most cases are decided by the squares that the opponent attacks, if these are known already.
-+    // They include those behind our king and those that only a pinned piece attacks.
-+    if (const Bitboard* threats = st->threats; threats[ALL_PIECES])
-+    {
-+        // Nobody can recapture. After the move, a slider may attack the target square through the
-+        // origin of the move.
-+        const Bitboard bySliders = threats[BISHOP] | threats[ROOK] | threats[QUEEN];
-+        if (!(threats[ALL_PIECES] & to) && !(bySliders & from))
-+            return true;
-+
-+        // A piece that is worth less than what we have to lose can recapture
-+        const Bitboard byLesser =
-+          (swap > PawnValue ? threats[PAWN] : 0) | (swap > KnightValue ? threats[KNIGHT] : 0)
-+          | (swap > BishopValue ? threats[BISHOP] : 0) | (swap > RookValue ? threats[ROOK] : 0);
-+        if ((byLesser & to) && !checkers() && !pinners(sideToMove))
-+            return false;
-+    }
-+
-     Bitboard occupied  = pieces() ^ from ^ to;  // xoring to is important for pinned piece logic
-     Color    stm       = sideToMove;
-     Bitboard attackers = attackers_to(to, occupied);
 diff --git a/src/position.h b/src/position.h
-index 3394b58f0..5b33b868e 100644
+index 3394b58f0..6ed4569d9 100644
 --- a/src/position.h
 +++ b/src/position.h
-@@ -180,8 +180,11 @@ class Position {
+@@ -114,6 +114,7 @@ class Position {
+     Bitboard checkers() const;
+     Bitboard blockers_for_king(Color c) const;
+     Bitboard check_squares(PieceType pt) const;
++    void     ensure_check_info() const;
+     Bitboard pinners(Color c) const;
+ 
+     // Attacks to/from a given square
+@@ -180,8 +181,10 @@ class Position {
      void set_castling_right(Color c, Square rfrom);
      Key  compute_material_key() const;
      void set_state() const;
 -    void set_extra_bitboards() const;
 +    void clear_extra_bitboards() const;
-+    void ensure_check_info() const;
 +    void compute_check_info() const;
      void compute_threats() const;
 +    bool gives_special_check(Move m) const;
  
      // Other helpers
      template<bool PutPiece, bool ComputeRay = true, class NoRaysContaining = std::nullptr_t>
-@@ -304,11 +307,33 @@ inline Bitboard Position::threats_by(PieceType pt) const {
+@@ -304,11 +307,34 @@ inline Bitboard Position::threats_by(PieceType pt) const {
  
  inline Bitboard Position::checkers() const { return st->checkersBB; }
  
 -inline Bitboard Position::blockers_for_king(Color c) const { return st->blockersForKing[c]; }
 +// Blockers, pinners and check squares are computed on demand like the threats, since most nodes
-+// return before they look at a move. A knight on the king's square always attacks something, so
++// return before they look at a move. generate() and legal() see to it, so they are there for every
++// move that has been generated or tested. A knight on the king's square always attacks something:
 +// an empty set of squares means that they have not been computed yet.
 +inline void Position::ensure_check_info() const {
 +    if (!st->checkSquares[KNIGHT])
@@ -143,24 +147,24 @@ index 3394b58f0..5b33b868e 100644
  
 -inline Bitboard Position::pinners(Color c) const { return st->pinners[c]; }
 +inline Bitboard Position::blockers_for_king(Color c) const {
-+    ensure_check_info();
++    assert(st->checkSquares[KNIGHT]);
 +    return st->blockersForKing[c];
 +}
 +
 +inline Bitboard Position::pinners(Color c) const {
-+    ensure_check_info();
++    assert(st->checkSquares[KNIGHT]);
 +    return st->pinners[c];
 +}
  
 -inline Bitboard Position::check_squares(PieceType pt) const { return st->checkSquares[pt]; }
 +inline Bitboard Position::check_squares(PieceType pt) const {
-+    ensure_check_info();
++    assert(st->checkSquares[KNIGHT]);
 +    return st->checkSquares[pt];
 +}
  
  inline Key Position::key() const { return adjust_key50(st->key); }
  
-@@ -374,6 +399,17 @@ inline bool Position::capture_stage(Move m) const {
+@@ -374,6 +400,17 @@ inline bool Position::capture_stage(Move m) const {
  
  inline Piece Position::captured_piece() const { return st->capturedPiece; }
  
