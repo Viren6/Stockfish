@@ -221,14 +221,15 @@ index 124410cbd..b962ff9be 100644
  // The MoveList struct wraps the generate() function and returns a convenient
  // list of moves. Using MoveList is sometimes preferable to directly calling
 diff --git a/src/movepick.cpp b/src/movepick.cpp
-index eb35ab211..0f06f333c 100644
+index eb35ab211..d7ca8179d 100644
 --- a/src/movepick.cpp
 +++ b/src/movepick.cpp
-@@ -21,11 +21,9 @@
+@@ -21,17 +21,17 @@
  #include <algorithm>  // IWYU pragma: keep
  #include <array>
  #include <cassert>
 -#include <cstring>  // IWYU pragma: keep
++#include <initializer_list>
  #include <limits>
 -#include <utility>
  
@@ -237,7 +238,14 @@ index eb35ab211..0f06f333c 100644
      #include <immintrin.h>
  #endif
  
-@@ -41,7 +39,8 @@ enum Stages : i8 {
+ #include "bitboard.h"
+ #include "misc.h"
+ #include "position.h"
++#include "search.h"
+ 
+ namespace Stockfish {
+ 
+@@ -41,7 +41,8 @@ enum Stages : i8 {
  
      GOOD_CAPTURE,
      GOOD_QUIET,
@@ -247,7 +255,7 @@ index eb35ab211..0f06f333c 100644
  
      QSEARCH,
  
-@@ -61,348 +60,93 @@ constexpr auto ScaledPieceValue = [] {
+@@ -61,348 +62,93 @@ constexpr auto ScaledPieceValue = [] {
      return values;
  }();
  
@@ -273,7 +281,7 @@ index eb35ab211..0f06f333c 100644
 -        const __m512i value = _mm512_set1_epi32(m.value);
 +constexpr int make_key(int score, int index) { return KeyScale * score - index; }
 +constexpr int index_of(int key) { return -key & (KeyScale - 1); }
-+constexpr int score_of(int key) { return (key + index_of(key)) / KeyScale; }
++constexpr int score_of(int key) { return (key + KeyScale - 1) >> KeyShift; }
  
 -        assert(m.value > std::numeric_limits<int>::min());
 -        const u16 below = _mm512_cmplt_epi32_mask(sortedValues, value);
@@ -418,9 +426,7 @@ index eb35ab211..0f06f333c 100644
 -    const __m512i unused    = _mm512_set1_epi32(std::numeric_limits<int>::min());
 -    const __m512i reverse   = _mm512_sub_epi32(_mm512_set1_epi32(15), lanes);
 -    __m512i       sorted[4] = {unused, unused, unused, unused};
-+        const __m512i twoOne = _mm512_set1_epi32(0x00010002);
-+        const __m512i oneOne = _mm512_set1_epi16(1);
- 
+-
 -    // Prefix: Sort the keys with a bitonic network
 -    for (int i = 0; i < count; i += 16)
 -    {
@@ -431,8 +437,7 @@ index eb35ab211..0f06f333c 100644
 -                merge_quiet_keys<2>(_mm512_load_si512(keys + i)))));
 -
 -        for (int j = i / 16; j > 0; --j)
-+        for (int i = 0; i < SQUARE_NB; i += 32)
-         {
+-        {
 -            const __m512i last = _mm512_permutexvar_epi32(reverse, first);
 -            const __m512i prev = sorted[j - 1];
 -            sorted[j]          = merge_quiet_keys<16>(_mm512_min_epi32(prev, last));
@@ -464,22 +469,13 @@ index eb35ab211..0f06f333c 100644
 -        MoveSorter{gather(scores), gather(moves)}.write_sorted(dst + i, std::min(16, n - i));
 -    }
 -}
-+            const auto load = [&](int h) { return _mm512_loadu_si512(histories[h] + i); };
- 
+-
 -    #endif  // USE_AVX512ICL
-+            const __m512i h0 = load(0), h1 = load(1), h2 = load(2);
-+            const __m512i h3 = load(3), h4 = load(4), h5 = load(5);
- 
+-
 -#elif defined(__GNUC__) && (defined(USE_SSE2) || defined(USE_NEON))
 -struct MoveSorter {
 -    static constexpr int MAX_ELEMENTS = 32;
-+            __m512i lo = _mm512_madd_epi16(_mm512_unpacklo_epi16(h0, h1), twoOne);
-+            __m512i hi = _mm512_madd_epi16(_mm512_unpackhi_epi16(h0, h1), twoOne);
-+            lo         = _mm512_dpwssd_epi32(lo, _mm512_unpacklo_epi16(h2, h3), oneOne);
-+            hi         = _mm512_dpwssd_epi32(hi, _mm512_unpackhi_epi16(h2, h3), oneOne);
-+            lo         = _mm512_dpwssd_epi32(lo, _mm512_unpacklo_epi16(h4, h5), oneOne);
-+            hi         = _mm512_dpwssd_epi32(hi, _mm512_unpackhi_epi16(h4, h5), oneOne);
- 
+-
 -    #ifdef USE_AVX2
 -    typedef int Vec __attribute__((vector_size(32)));
 -    #else
@@ -506,12 +502,16 @@ index eb35ab211..0f06f333c 100644
 -            for (int l = 0; l < LANES; ++l)
 -                index[k][l] = k * LANES + l;
 -        }
--
++        const __m512i twoOne = _mm512_set1_epi32(0x00010002);
++        const __m512i oneOne = _mm512_set1_epi16(1);
+ 
 -        for (int i = 0; i < n; ++i)
--        {
++        for (int i = 0; i < SQUARE_NB; i += 32)
+         {
 -            const int v    = values[i];
 -            int       rank = 0;
--
++            const auto load = [&](int h) { return _mm512_loadu_si512(histories[h] + i); };
+ 
 -            assert(v > std::numeric_limits<int>::min());
 -    #ifdef USE_AVX2
 -            // Count one sign bit per comparison, including earlier moves tied with v.
@@ -524,11 +524,19 @@ index eb35ab211..0f06f333c 100644
 -            Vec above = {};
 -            for (int k = 0; k < CHUNKS; ++k)
 -                above -= Vec(vals[k] > v + Vec(index[k] < i));
--
++            const __m512i h0 = load(0), h1 = load(1), h2 = load(2);
++            const __m512i h3 = load(3), h4 = load(4), h5 = load(5);
+ 
 -            for (int l = 0; l < LANES; ++l)
 -                rank += above[l];
 -    #endif
--
++            __m512i lo = _mm512_madd_epi16(_mm512_unpacklo_epi16(h0, h1), twoOne);
++            __m512i hi = _mm512_madd_epi16(_mm512_unpackhi_epi16(h0, h1), twoOne);
++            lo         = _mm512_dpwssd_epi32(lo, _mm512_unpacklo_epi16(h2, h3), oneOne);
++            hi         = _mm512_dpwssd_epi32(hi, _mm512_unpackhi_epi16(h2, h3), oneOne);
++            lo         = _mm512_dpwssd_epi32(lo, _mm512_unpacklo_epi16(h4, h5), oneOne);
++            hi         = _mm512_dpwssd_epi32(hi, _mm512_unpackhi_epi16(h4, h5), oneOne);
+ 
 -            dst[rank] = moves[i];
 +            _mm512_store_si512(&rows[pt][i], lo);
 +            _mm512_store_si512(&rows[pt][i + 16], hi);
@@ -551,11 +559,11 @@ index eb35ab211..0f06f333c 100644
  };
 -#endif
 -
- 
+-
 -// Sort moves in descending order up to and including a given limit.
 -// The order of moves smaller than the limit is left unspecified.
 -void partial_insertion_sort(ExtMove* begin, ExtMove* end, int limit) {
--
+ 
 -    if (end - begin <= 1)
 -        return;
 -
@@ -659,32 +667,54 @@ index eb35ab211..0f06f333c 100644
  }  // namespace
  
  
-@@ -449,115 +193,338 @@ MovePicker::MovePicker(const Position& p, Move ttm, int th, const CapturePieceTo
+@@ -417,18 +163,16 @@ MovePicker::MovePicker(const Position&              p,
+                        const ButterflyHistory*      mh,
+                        const LowPlyHistory*         lph,
+                        const CapturePieceToHistory* cph,
+-                       const PieceToHistory**       ch,
+                        const SharedHistories*       sh,
+-                       int                          pl) :
++                       const Search::Stack*         stack) :
+     pos(p),
+     mainHistory(mh),
+     lowPlyHistory(lph),
+     captureHistory(cph),
+-    continuationHistory(ch),
+     sharedHistory(sh),
++    ss(stack),
+     ttMove(ttm),
+-    depth(d),
+-    ply(pl) {
++    depth(d) {
+ 
+     first_stage = pos.checkers() ? EVASION : depth > 0 ? GOOD_CAPTURE : QSEARCH;
+ 
+@@ -449,115 +193,362 @@ MovePicker::MovePicker(const Position& p, Move ttm, int th, const CapturePieceTo
      stage       = ttm && pos.capture_stage(ttm) && pos.legal(ttm) ? TT : INIT_FIRST_STAGE;
  }
  
 -// Assigns a numerical value to each move in a list, used for sorting.
 -// Captures are ordered by Most Valuable Victim (MVV), preferring captures
 -// with a good history. Quiet moves are ordered using the history tables.
-+// Generates captures or evasions and assigns a numerical value to each, used for ordering.
-+// Captures are ordered by Most Valuable Victim (MVV), preferring captures with a good history.
- template<GenType Type>
+-template<GenType Type>
 -ExtMove* MovePicker::generate_and_score() {
-+sf_never_inline void MovePicker::generate_and_score() {
++inline const PieceToHistory& MovePicker::continuation_history(int pliesAgo) const {
++    return *(ss - pliesAgo)->continuationHistory;
++}
  
 -    static_assert(Type == CAPTURES || Type == QUIETS || Type == EVASIONS, "Wrong type");
-+    static_assert(Type == CAPTURES || Type == EVASIONS, "Wrong type");
++// The scores of the quiet moves need a row of six tables for each type of piece we have. The tables
++// are large and shared by the threads, so that most of the rows are not in the cache.
++// Always inline, since GCC 12 and 13 drop the call of a function that only prefetches.
++sf_always_inline void MovePicker::prefetch_quiet_histories() const {
  
 -    const Color us = pos.side_to_move();
-+    size = int(generate<Type>(pos, moves) - moves);
-+
-+    [[maybe_unused]] const Bitboard threats =
-+      Type == CAPTURES && size ? pos.threats_by(ALL_PIECES) : 0;
++    const Color us       = pos.side_to_move();
++    const auto& pawnHist = sharedHistory->pawn_entry(pos);
  
 -    [[maybe_unused]] Bitboard threatByLesser[KING + 1];
 -    if constexpr (Type == QUIETS)
-+    int best = NoKey;
-+    for (int i = 0; i < size; ++i)
++    for (PieceType pt = PAWN; pt <= KING; ++pt)
      {
 -        threatByLesser[PAWN]   = 0;
 -        threatByLesser[KNIGHT] = threatByLesser[BISHOP] = pos.threats_by(PAWN);
@@ -692,33 +722,34 @@ index eb35ab211..0f06f333c 100644
 -          pos.threats_by(KNIGHT) | pos.threats_by(BISHOP) | threatByLesser[KNIGHT];
 -        threatByLesser[QUEEN] = pos.threats_by(ROOK) | threatByLesser[ROOK];
 -        threatByLesser[KING]  = 0;
-+        const Move   m             = moves[i];
-+        const Square to            = m.to_sq();
-+        const Piece  capturedPiece = pos.piece_on(to);
++        // For a type that we do not have, the rows of the king once more: this needs no branch
++        const Piece pc = make_piece(us, pos.pieces(us, pt) ? pt : KING);
 +
-+        int value;
-+
-+        if constexpr (Type == CAPTURES)
-+            value =
-+              capture_entry(*captureHistory, pos, m, threats) + ScaledPieceValue<7>[capturedPiece];
-+
-+        else if (pos.capture_stage(m))
-+            value = PieceValue[capturedPiece] + (1 << 20);
-+
-+        else
-+            value = (*mainHistory)[pos.side_to_move()][m.raw()]
-+                  + (*continuationHistory[0])[pos.moved_piece(m)][to];
-+
-+        keys[i] = make_key(value, i);
-+        best    = std::max(best, keys[i]);
++        // A row fills two cache lines
++        for (Square s : {SQ_A1, SQ_A5})
++        {
++            prefetch(&pawnHist[pc][s]);
++            for (int i : {1, 2, 3, 4, 6})
++                prefetch(&continuation_history(i)[pc][s]);
++        }
      }
-+    finish_keys<CaptureBlock>(best);
 +}
++
++// Generates captures or evasions and assigns a numerical value to each, used for ordering.
++// Captures are ordered by Most Valuable Victim (MVV), preferring captures with a good history.
++template<GenType Type>
++sf_never_inline void MovePicker::generate_and_score() {
++
++    static_assert(Type == CAPTURES || Type == EVASIONS, "Wrong type");
  
 -    const MoveList<Type> ml(pos);  // move generation
-+#ifdef USE_AVX512ICL
++    // The quiet moves come next, if no capture is good enough
++    if (Type == CAPTURES && first_stage == GOOD_CAPTURE && !skipQuiets)
++        prefetch_quiet_histories();
++
++    size = int(generate<Type>(pos, moves) - moves);
  
--    [[maybe_unused]] const Bitboard threats =
+     [[maybe_unused]] const Bitboard threats =
 -      Type == CAPTURES && ml.size() ? pos.threats_by(ALL_PIECES) : 0;
 -
 -    const auto* mainHist = Type != CAPTURES ? &(*mainHistory)[us] : nullptr;
@@ -733,6 +764,45 @@ index eb35ab211..0f06f333c 100644
 -
 -    ExtMove* it = cur;
 -    for (const Move move : ml)
++      Type == CAPTURES && size ? pos.threats_by(ALL_PIECES) : 0;
++
++    int best = NoKey;
++    for (int i = 0; i < size; ++i)
+     {
+-        ExtMove& m = *it++;
+-        m          = move;
++        const Move   m             = moves[i];
++        const Square to            = m.to_sq();
++        const Piece  capturedPiece = pos.piece_on(to);
+ 
+-        const Square    from          = m.from_sq();
+-        const Square    to            = m.to_sq();
+-        const Piece     pc            = pos.moved_piece(m);
+-        const PieceType pt            = type_of(pc);
+-        const Piece     capturedPiece = pos.piece_on(to);
++        int value;
+ 
+         if constexpr (Type == CAPTURES)
+-            m.value = capture_entry(*captureHistory, pos, move, threats)
+-                    + ScaledPieceValue<7>[capturedPiece];
++            value =
++              capture_entry(*captureHistory, pos, m, threats) + ScaledPieceValue<7>[capturedPiece];
++
++        else if (pos.capture_stage(m))
++            value = PieceValue[capturedPiece] + (1 << 20);
++
++        else
++            value = (*mainHistory)[pos.side_to_move()][m.raw()]
++                  + continuation_history(1)[pos.moved_piece(m)][to];
++
++        keys[i] = make_key(value, i);
++        best    = std::max(best, keys[i]);
++    }
++    finish_keys<CaptureBlock>(best);
++}
++
++#ifdef USE_AVX512ICL
++
 +// Generates the quiet moves and scores them with the histories, 16 at a time.
 +// Returns the largest key.
 +int MovePicker::score_quiets() {
@@ -760,10 +830,9 @@ index eb35ab211..0f06f333c 100644
 +                static_assert(sizeof(entries) == sizeof(i16) * SQUARE_NB);
 +                return reinterpret_cast<const i16*>(&entries);
 +            };
-+            sums.set_row(pt,
-+                         {row(pawnHist[pc]), row((*continuationHistory[0])[pc]),
-+                          row((*continuationHistory[1])[pc]), row((*continuationHistory[2])[pc]),
-+                          row((*continuationHistory[3])[pc]), row((*continuationHistory[5])[pc])});
++            sums.set_row(pt, {row(pawnHist[pc]), row(continuation_history(1)[pc]),
++                              row(continuation_history(2)[pc]), row(continuation_history(3)[pc]),
++                              row(continuation_history(4)[pc]), row(continuation_history(6)[pc])});
 +        }
 +
 +    size = int(generate<QUIETS>(pos, moves) - moves);
@@ -787,9 +856,7 @@ index eb35ab211..0f06f333c 100644
 +    __m512i       best  = noKey;
 +
 +    for (int i = 0; i < size; i += 16)
-     {
--        ExtMove& m = *it++;
--        m          = move;
++    {
 +        const u16     valid = u16(_bzhi_u32(0xFFFF, size - i));
 +        const __m512i m     = _mm512_maskz_cvtepu16_epi32(
 +          valid, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(moves + i)));
@@ -826,21 +893,12 @@ index eb35ab211..0f06f333c 100644
 +        _mm512_storeu_si512(keys + i, key);
 +        best = _mm512_max_epi32(best, key);
 +    }
- 
--        const Square    from          = m.from_sq();
--        const Square    to            = m.to_sq();
--        const Piece     pc            = pos.moved_piece(m);
--        const PieceType pt            = type_of(pc);
--        const Piece     capturedPiece = pos.piece_on(to);
++
 +    return _mm512_reduce_max_epi32(best);
 +}
- 
--        if constexpr (Type == CAPTURES)
--            m.value = capture_entry(*captureHistory, pos, move, threats)
--                    + ScaledPieceValue<7>[capturedPiece];
++
 +#else
- 
--        else if constexpr (Type == QUIETS)
++
 +// Generates the quiet moves and scores them with the histories. Returns the largest key.
 +int MovePicker::score_quiets() {
 +
@@ -855,16 +913,17 @@ index eb35ab211..0f06f333c 100644
 +    threatByLesser[ROOK] = pos.threats_by(KNIGHT) | pos.threats_by(BISHOP) | threatByLesser[KNIGHT];
 +    threatByLesser[QUEEN] = pos.threats_by(ROOK) | threatByLesser[ROOK];
 +    threatByLesser[KING]  = 0;
-+
+ 
+-        else if constexpr (Type == QUIETS)
 +    const auto& mainHist = (*mainHistory)[us];
 +
 +    // Six tables by [piece][to], all read at the same place
 +    const auto* pawnHist = &sharedHistory->pawn_entry(pos)[NO_PIECE][SQ_A1];
-+    const auto* ch0      = &(*continuationHistory[0])[NO_PIECE][SQ_A1];
-+    const auto* ch1      = &(*continuationHistory[1])[NO_PIECE][SQ_A1];
-+    const auto* ch2      = &(*continuationHistory[2])[NO_PIECE][SQ_A1];
-+    const auto* ch3      = &(*continuationHistory[3])[NO_PIECE][SQ_A1];
-+    const auto* ch5      = &(*continuationHistory[5])[NO_PIECE][SQ_A1];
++    const auto* ch1      = &continuation_history(1)[NO_PIECE][SQ_A1];
++    const auto* ch2      = &continuation_history(2)[NO_PIECE][SQ_A1];
++    const auto* ch3      = &continuation_history(3)[NO_PIECE][SQ_A1];
++    const auto* ch4      = &continuation_history(4)[NO_PIECE][SQ_A1];
++    const auto* ch6      = &continuation_history(6)[NO_PIECE][SQ_A1];
 +
 +    int n = 0, best = NoKey;
 +
@@ -913,11 +972,11 @@ index eb35ab211..0f06f333c 100644
 +
 +            int value = 2 * mainHist[move];
 +            value += 2 * pawnHist[cell];
-+            value += ch0[cell];
 +            value += ch1[cell];
 +            value += ch2[cell];
 +            value += ch3[cell];
-+            value += ch5[cell];
++            value += ch4[cell];
++            value += ch6[cell];
 +            value += threats[lesser >> to & 1];
 +
 +            moves[n] = Move(u16(move));
@@ -929,19 +988,25 @@ index eb35ab211..0f06f333c 100644
 +        // Bonus for checks. There are few of them, so they are looked for afterwards: the targets
 +        // below its square tell the place of a move.
 +        for (Bitboard b = group->targets & pos.check_squares(pt); b;)
-+        {
+         {
+-            if (pos.capture_stage(m))
+-                m.value = PieceValue[capturedPiece] + (1 << 28);
+-            else
+-                m.value = (*mainHist)[m.raw()] + (*ch0)[pc][to];
 +            const Square to = pop_lsb(b);
 +            const int    i  = start + popcount(group->targets & (square_bb(to) - 1));
 +
 +            if (pos.see_ge(moves[i], -75))
 +                best = std::max(best, keys[i] += KeyScale * 16384);
-+        }
-+    }
+         }
+     }
+-    return it;
 +
 +    size = n;
 +    return best;
-+}
-+
+ }
+ 
+-// Returns the next move satisfying a predicate function.
 +#endif
 +
 +template<>
@@ -949,20 +1014,16 @@ index eb35ab211..0f06f333c 100644
 +
 +    int best = score_quiets();
 +
++    const int ply = ss->ply;
 +    if (ply < LOW_PLY_HISTORY_SIZE)
 +    {
 +        best = NoKey;
 +        for (int i = 0; i < size; ++i)
-         {
--            if (pos.capture_stage(m))
--                m.value = PieceValue[capturedPiece] + (1 << 28);
--            else
--                m.value = (*mainHist)[m.raw()] + (*ch0)[pc][to];
++        {
 +            keys[i] += KeyScale * (8 * (*lowPlyHistory)[ply][moves[i].raw()] / (1 + ply));
 +            best = std::max(best, keys[i]);
-         }
-     }
--    return it;
++        }
++    }
 +
 +    finish_keys<QuietBlock>(best);
 +}
@@ -973,9 +1034,8 @@ index eb35ab211..0f06f333c 100644
 +void MovePicker::finish_keys(int largest) {
 +    std::fill_n(keys + size, Block, NoKey);  // the last block is read as a whole
 +    nextKey = largest;
- }
- 
--// Returns the next move satisfying a predicate function.
++}
++
 +// Takes the best move out of the list and finds the one after it. On average only a few moves are
 +// picked from a list, so this costs less than sorting it.
 +template<int Block>
@@ -1008,14 +1068,17 @@ index eb35ab211..0f06f333c 100644
 +    {
 +        const int  score = score_of(nextKey);
 +        const Move move  = pick_best<CaptureBlock>();
-+
+ 
+-    for (; cur < endCur; ++cur)
+-        if (*cur != ttMove && filter())
+-            return *cur++;
 +        if (move != ttMove && filter(move, score))
 +            return move;
 +    }
-+
-+    return Move::none();
-+}
-+
+ 
+     return Move::none();
+ }
+ 
 +// Returns the next one of the good or of the bad quiet moves, i.e. of those with a score above
 +// GoodQuietThreshold and of the others. This never returns the TT move.
 +sf_never_inline Move MovePicker::next_quiet(bool good) {
@@ -1024,35 +1087,25 @@ index eb35ab211..0f06f333c 100644
 +    const int limit = -3560 * depth;
 +
 +    while (nextKey > make_key(good ? std::max(limit - 1, GoodQuietThreshold) : limit - 1, 0))
-+    {
-+        const int index = index_of(nextKey);
-+        picked[index / 64] |= u64(1) << (index % 64);
-+
 +        if (const Move move = pick_best<QuietBlock>(); move != ttMove)
 +            return move;
-+    }
 +
 +    if (good && limit <= GoodQuietThreshold)
 +        return Move::none();
- 
--    for (; cur < endCur; ++cur)
--        if (*cur != ttMove && filter())
--            return *cur++;
++
 +    // Every move that has been picked makes room for the first one that has not
 +    if (unordered < 0)
 +    {
 +        unordered = 0;
-+        for (int first = 0; first < size; first += 64)
-+            for (u64 b = picked[first / 64]; b; ++unordered)
++        for (int i = 0; i < size; ++i)
++            if (keys[i] > nextKey)
 +            {
-+                const int gap = first + pop_lsb(b);
-+
-+                keys[gap]  = keys[unordered];
-+                moves[gap] = moves[unordered];
++                keys[i]  = keys[unordered];
++                moves[i] = moves[unordered++];
 +            }
 +        nextUnordered = unordered;
 +    }
- 
++
 +    while (nextUnordered < size)
 +    {
 +        const int i = nextUnordered++;
@@ -1061,9 +1114,9 @@ index eb35ab211..0f06f333c 100644
 +    }
 +
 +    nextUnordered = unordered;  // once more for the bad ones
-     return Move::none();
- }
- 
++    return Move::none();
++}
++
  // This is the most important method of the MovePicker class. We emit one
  // new legal move on every call until there are no more moves left,
  // picking the move with the highest score from a list of generated moves.
@@ -1075,7 +1128,7 @@ index eb35ab211..0f06f333c 100644
  dispatch:
      switch (stage)
      {
-@@ -567,64 +534,55 @@ dispatch:
+@@ -567,64 +558,55 @@ dispatch:
          return ttMove;
  
      case INIT_FIRST_STAGE :
@@ -1167,7 +1220,7 @@ index eb35ab211..0f06f333c 100644
  
      default :
          assert(false);
-@@ -632,10 +590,4 @@ dispatch:
+@@ -632,10 +614,4 @@ dispatch:
      }
  }
  
@@ -1179,11 +1232,28 @@ index eb35ab211..0f06f333c 100644
 -
  }  // namespace Stockfish
 diff --git a/src/movepick.h b/src/movepick.h
-index a678b2a99..689ac5b48 100644
+index a678b2a99..6251c3eb0 100644
 --- a/src/movepick.h
 +++ b/src/movepick.h
-@@ -52,13 +52,20 @@ class MovePicker {
-                int);
+@@ -28,6 +28,10 @@ namespace Stockfish {
+ 
+ class Position;
+ 
++namespace Search {
++struct Stack;
++}
++
+ enum Stages : i8;
+ 
+ // The MovePicker class is used to pick one legal move at a time from the
+@@ -47,34 +51,55 @@ class MovePicker {
+                const ButterflyHistory*,
+                const LowPlyHistory*,
+                const CapturePieceToHistory*,
+-               const PieceToHistory**,
+                const SharedHistories*,
+-               int);
++               const Search::Stack*);
      MovePicker(const Position&, Move, int, const CapturePieceToHistory*);
      Move next_move();
 -    void skip_quiet_moves();
@@ -1193,6 +1263,9 @@ index a678b2a99..689ac5b48 100644
 +    template<GenType T>
 +    void generate_and_score();
 +    int  score_quiets();
++    void prefetch_quiet_histories() const;
++
++    const PieceToHistory& continuation_history(int pliesAgo) const;
 +
 +    template<int Block>
 +    void finish_keys(int largest);
@@ -1206,23 +1279,25 @@ index a678b2a99..689ac5b48 100644
  
      const Position&              pos;
      const ButterflyHistory*      mainHistory;
-@@ -67,14 +74,28 @@ class MovePicker {
-     const PieceToHistory**       continuationHistory;
+     const LowPlyHistory*         lowPlyHistory;
+     const CapturePieceToHistory* captureHistory;
+-    const PieceToHistory**       continuationHistory;
      const SharedHistories*       sharedHistory;
++    const Search::Stack*         ss;
      Move                         ttMove;
 -    ExtMove *                    cur, *endCur, *endBadCaptures, *endBadMoves;
      Stages                       stage;
      Stages                       first_stage;
      int                          threshold;
      Depth                        depth;
-     int                          ply;
+-    int                          ply;
      bool                         skipQuiets = false;
 -    ExtMove                      moves[MAX_MOVES];
 +
 +    // The list of generated moves is not sorted. Every move has a key, and the next one to pick
 +    // is the one with the largest key below that of the last one. The keys are read in blocks.
 +    // Nearly always the first one holds the whole list, so that no branch depends on its length.
-+    static constexpr int CaptureBlock = 16;
++    static constexpr int CaptureBlock = 32;
 +    static constexpr int QuietBlock   = 48;
 +
 +    int  size;     // number of moves in the list
@@ -1230,7 +1305,6 @@ index a678b2a99..689ac5b48 100644
 +    int  keys[MAX_MOVES + QuietBlock];
 +    Move moves[MAX_MOVES];
 +
-+    u64  picked[MAX_MOVES / 64] = {};          // quiet moves that have been picked
 +    int  unordered       = -1, nextUnordered;  // the last quiet moves of the list, see next_quiet()
 +    int  badCaptureCount = 0, nextBadCapture = 0;
 +    Move badCaptures[MAX_MOVES];
@@ -1267,3 +1341,67 @@ index 3394b58f0..ee688d010 100644
  inline Key Position::key() const { return adjust_key50(st->key); }
  
  template<bool AfterMove>
+diff --git a/src/search.cpp b/src/search.cpp
+index b62348390..b0fbc8b76 100644
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -1230,13 +1230,8 @@ moves_loop:  // When in check, search starts here
+         && !is_decisive(beta) && is_valid(ttData.value) && !is_decisive(ttData.value) && !seekMate)
+         return probCutBeta;
+ 
+-    const PieceToHistory* contHist[] = {
+-      (ss - 1)->continuationHistory, (ss - 2)->continuationHistory, (ss - 3)->continuationHistory,
+-      (ss - 4)->continuationHistory, (ss - 5)->continuationHistory, (ss - 6)->continuationHistory};
+-
+-
+-    MovePicker mp(pos, ttData.move, depth, &mainHistory, &lowPlyHistory, &captureHistory, contHist,
+-                  &sharedHistory, ss->ply);
++    MovePicker mp(pos, ttData.move, depth, &mainHistory, &lowPlyHistory, &captureHistory,
++                  &sharedHistory, ss);
+ 
+     value = bestValue;
+ 
+@@ -1321,8 +1316,8 @@ moves_loop:  // When in check, search starts here
+             }
+             else if (!ss->followPV || !PvNode)
+             {
+-                int history = (961 * (*contHist[0])[movedPiece][move.to_sq()]
+-                               + 923 * (*contHist[1])[movedPiece][move.to_sq()]
++                int history = (961 * (*(ss - 1)->continuationHistory)[movedPiece][move.to_sq()]
++                               + 923 * (*(ss - 2)->continuationHistory)[movedPiece][move.to_sq()]
+                                + 1012 * sharedHistory.pawn_entry(pos)[movedPiece][move.to_sq()])
+                             / 1024;
+ 
+@@ -1470,10 +1465,11 @@ moves_loop:  // When in check, search starts here
+                 ss->statScore =
+                   (973 * int(PieceValue[pos.captured_piece()]) + 124 * *ss->captureEntry) / 128;
+             else
+-                ss->statScore = (2236 * mainHistory[us][move.raw()]
+-                                 + 1160 * (*contHist[0])[movedPiece][move.to_sq()]
+-                                 + 1082 * (*contHist[1])[movedPiece][move.to_sq()])
+-                              / 1024;
++                ss->statScore =
++                  (2236 * mainHistory[us][move.raw()]
++                   + 1160 * (*(ss - 1)->continuationHistory)[movedPiece][move.to_sq()]
++                   + 1082 * (*(ss - 2)->continuationHistory)[movedPiece][move.to_sq()])
++                  / 1024;
+ 
+             // Decrease/increase reduction for moves with a good/bad history
+             r -= ss->statScore * 429 / 4096;
+@@ -1824,15 +1820,13 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
+         futilityBase = ss->staticEval + 316;
+     }
+ 
+-    const PieceToHistory* contHist[] = {(ss - 1)->continuationHistory};
+-
+     Square prevSq = (ss - 1)->currentMove.is_ok() ? (ss - 1)->currentMove.to_sq() : SQ_NONE;
+ 
+     // Initialize a MovePicker object for the current position, and prepare
+     // to search the moves. We presently use two stages of move generator in
+     // quiescence search: captures, or evasions only when in check.
+     MovePicker mp(pos, ttData.move, DEPTH_QS, &mainHistory, &lowPlyHistory, &captureHistory,
+-                  contHist, &sharedHistory, ss->ply);
++                  &sharedHistory, ss);
+ 
+     // Step 5. Loop through all legal moves until no moves remain
+     // or a beta cutoff occurs.

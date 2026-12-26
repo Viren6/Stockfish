@@ -1,3 +1,22 @@
+diff --git a/src/misc.h b/src/misc.h
+index 27b156bb6..e13ab2a8f 100644
+--- a/src/misc.h
++++ b/src/misc.h
+@@ -530,11 +530,14 @@ void move_to_front(std::vector<T>& vec, Predicate pred) {
+ 
+ #if defined(__GNUC__)
+     #define sf_always_inline inline __attribute__((always_inline))
++    #define sf_never_inline __attribute__((noinline))
+ #elif defined(_MSC_VER)
+     #define sf_always_inline __forceinline
++    #define sf_never_inline __declspec(noinline)
+ #else
+     // plain inline for other compilers
+     #define sf_always_inline inline
++    #define sf_never_inline
+ #endif
+ 
+ #if defined(__clang__)
 diff --git a/src/movegen.cpp b/src/movegen.cpp
 index 6e92c5344..d8b213f21 100644
 --- a/src/movegen.cpp
@@ -12,7 +31,7 @@ index 6e92c5344..d8b213f21 100644
      const Square ksq = pos.square<KING>(us);
      Bitboard     target;
 diff --git a/src/position.cpp b/src/position.cpp
-index ea0bd4f5b..bf81b8bb5 100644
+index ea0bd4f5b..26777695c 100644
 --- a/src/position.cpp
 +++ b/src/position.cpp
 @@ -557,9 +557,9 @@ void Position::set_castling_right(Color c, Square rfrom) {
@@ -102,7 +121,7 @@ index ea0bd4f5b..bf81b8bb5 100644
  
      st->repetition = 0;
  
-@@ -1618,6 +1618,25 @@ bool Position::see_ge(Move m, int threshold) const {
+@@ -1618,6 +1618,32 @@ bool Position::see_ge(Move m, int threshold) const {
          return true;
  
      assert(color_of(piece_on(from)) == sideToMove);
@@ -125,11 +144,18 @@ index ea0bd4f5b..bf81b8bb5 100644
 +            return false;
 +    }
 +
++    return play_exchange(from, to, swap);
++}
++
++// The part of see_ge() that plays out the exchange, which most calls do not need. It is a function of
++// its own because GCC aligns the stack on entry, for the vectors in both_attacks_bb().
++sf_never_inline bool Position::play_exchange(Square from, Square to, int swap) const {
++
      Bitboard occupied  = pieces() ^ from ^ to;  // xoring to is important for pinned piece logic
      Color    stm       = sideToMove;
      Bitboard attackers = attackers_to(to, occupied);
 diff --git a/src/position.h b/src/position.h
-index 3394b58f0..6ed4569d9 100644
+index 3394b58f0..5d6883f2c 100644
 --- a/src/position.h
 +++ b/src/position.h
 @@ -114,6 +114,7 @@ class Position {
@@ -140,7 +166,7 @@ index 3394b58f0..6ed4569d9 100644
      Bitboard pinners(Color c) const;
  
      // Attacks to/from a given square
-@@ -180,8 +181,10 @@ class Position {
+@@ -180,8 +181,11 @@ class Position {
      void set_castling_right(Color c, Square rfrom);
      Key  compute_material_key() const;
      void set_state() const;
@@ -149,10 +175,11 @@ index 3394b58f0..6ed4569d9 100644
 +    void compute_check_info() const;
      void compute_threats() const;
 +    bool gives_special_check(Move m) const;
++    bool play_exchange(Square from, Square to, int swap) const;
  
      // Other helpers
      template<bool PutPiece, bool ComputeRay = true, class NoRaysContaining = std::nullptr_t>
-@@ -304,11 +307,34 @@ inline Bitboard Position::threats_by(PieceType pt) const {
+@@ -304,11 +308,34 @@ inline Bitboard Position::threats_by(PieceType pt) const {
  
  inline Bitboard Position::checkers() const { return st->checkersBB; }
  
@@ -190,7 +217,7 @@ index 3394b58f0..6ed4569d9 100644
  
  inline Key Position::key() const { return adjust_key50(st->key); }
  
-@@ -374,6 +400,17 @@ inline bool Position::capture_stage(Move m) const {
+@@ -374,6 +401,17 @@ inline bool Position::capture_stage(Move m) const {
  
  inline Piece Position::captured_piece() const { return st->capturedPiece; }
  

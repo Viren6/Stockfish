@@ -1,5 +1,7 @@
-position 2753196 all
+picker 2753196 all
 check_info 2753196 all
-small_speedups 2753196 all
-p2 2753196 all
-p3 2753196 all
+huge_pages 2753196 all
+pk1 2753196 all
+pk2 2753196 all
+pk3 2753196 all
+pk4 2753196 all
