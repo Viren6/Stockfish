@@ -1,1 +1,1 @@
-iwyu msvc
+msvc mingw x86 arm gcc-10 clang-11 iwyu debug ubsan
