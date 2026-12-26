@@ -1,0 +1,204 @@
+diff --git a/src/attacks.cpp b/src/attacks.cpp
+index e50421465..d475f7e23 100644
+--- a/src/attacks.cpp
++++ b/src/attacks.cpp
+@@ -73,12 +73,4 @@ alignas(64) extern constexpr SquarePairBB BetweenBB = []() {
+     return t;
+ }();
+ 
+-alignas(64) extern constexpr SquarePairBB inverse_RayPassBB = []() {
+-    SquarePairBB t{};
+-    for (Square s1 = SQ_A1; s1 <= SQ_H8; ++s1)
+-        for (Square s2 = SQ_A1; s2 <= SQ_H8; ++s2)
+-            t[s2][s1] = LineBB[s1][s2] & (s2 > s1 ? ~Bitboard(0) << (s1 + 1) : square_bb(s1) - 1);
+-    return t;
+-}();
+-
+ }  // namespace Stockfish::Attacks
+diff --git a/src/attacks.h b/src/attacks.h
+index 0924756dc..07b28e99b 100644
+--- a/src/attacks.h
++++ b/src/attacks.h
+@@ -134,7 +134,6 @@ using SquarePairBB = std::array<SquareBB, SQUARE_NB>;
+ 
+ extern const SquarePairBB LineBB;
+ extern const SquarePairBB BetweenBB;
+-extern const SquarePairBB inverse_RayPassBB;
+ 
+ // horizontal/vertical/diagonal line passing through s1 and s2
+ inline Bitboard line_bb(Square s1, Square s2) {
+@@ -149,12 +148,6 @@ inline Bitboard between_bb(Square s1, Square s2) {
+     return BetweenBB[s1][s2];
+ }
+ 
+-// ray going from s1 to s2 and past, excluding s1
+-inline Bitboard ray_pass_bb(Square s1, Square s2) {
+-    assert(is_ok(s1) && is_ok(s2));
+-    return inverse_RayPassBB[s2][s1];
+-}
+-
+ // diagonal / antidiagonal passing through s, excluding s
+ inline Bitboard diag_mask_bb(Square s) {
+     assert(is_ok(s));
+@@ -166,6 +159,24 @@ inline Bitboard antidiag_mask_bb(Square s) {
+     return DualMagics[s].maskAntidiag;
+ }
+ 
++// The rank, file or diagonal through s on which s2 lies, excluding s. Only for squares that
++// share one. Unlike line_bb() it reads nothing but what the attacks from s need as well.
++inline Bitboard line_mask_bb(Square s, Square s2) {
++    assert(is_ok(s) && is_ok(s2) && s != s2);
++
++    const DualMagic& m    = DualMagics[s];
++    Bitboard         line = rank_bb(s) ^ s;
++
++    if (m.maskFile & s2)
++        line = m.maskFile;
++    if (m.maskDiag & s2)
++        line = m.maskDiag;
++    if (m.maskAntidiag & s2)
++        line = m.maskAntidiag;
++
++    return line;
++}
++
+ // Returns the bitboard of target square for the given step
+ // from the given square. If the step is off the board, returns empty bitboard.
+ constexpr Bitboard safe_destination(Square s, int step) {
+diff --git a/src/movegen.cpp b/src/movegen.cpp
+index 6e92c5344..d4aa6efd2 100644
+--- a/src/movegen.cpp
++++ b/src/movegen.cpp
+@@ -63,19 +63,37 @@ inline Move* splat_moves(Move* moveList, Square from, Bitboard to_bb) {
+ 
+ #else
+ 
++// A loop over the targets ends in a branch that is hard to predict, above all for captures, where
++// nine of ten bitboards hold no move or one. The functions below therefore always write one move
++// (pawns) or two (pieces) at a time and advance the list only by those that exist: the next ones
++// overwrite the others. SQ_H8 keeps lsb() defined when there is no move.
++
+ template<Direction offset>
+ inline Move* splat_pawn_moves(Move* moveList, Bitboard to_bb) {
+-    while (to_bb)
++    do
+     {
+-        Square to   = pop_lsb(to_bb);
+-        *moveList++ = Move(to - offset, to);
+-    }
++        const Square to = lsb(to_bb | square_bb(SQ_H8));
++
++        *moveList = Move(to - offset, to);
++        moveList += bool(to_bb);
++        to_bb &= to_bb - 1;
++    } while (to_bb);
++
+     return moveList;
+ }
+ 
+ inline Move* splat_moves(Move* moveList, Square from, Bitboard to_bb) {
+-    while (to_bb)
+-        *moveList++ = Move(from, pop_lsb(to_bb));
++    do
++    {
++        const Bitboard others = to_bb & (to_bb - 1);
++
++        moveList[0] = Move(from, lsb(to_bb | square_bb(SQ_H8)));
++        moveList[1] = Move(from, lsb(others | square_bb(SQ_H8)));
++        moveList += bool(to_bb) + bool(others);
++
++        to_bb = others & (others - 1);
++    } while (to_bb);
++
+     return moveList;
+ }
+ 
+diff --git a/src/position.cpp b/src/position.cpp
+index ea0bd4f5b..3407d8cce 100644
+--- a/src/position.cpp
++++ b/src/position.cpp
+@@ -1419,9 +1419,9 @@ void Position::update_piece_threats(Piece               pc,
+     auto process_sliders = [&](bool addDirectAttacks) {
+         const Bitboard noRaysContainingBB = [&] {
+             if constexpr (std::is_same_v<NoRaysContaining, std::nullptr_t>)
+-                return -1;
++                return Bitboard(0);
+             else
+-                return s | noRaysContaining;
++                return square_bb(noRaysContaining);
+         }();
+ 
+         Bitboard b = sliders;
+@@ -1430,11 +1430,16 @@ void Position::update_piece_threats(Piece               pc,
+             Square sliderSq = pop_lsb(b);
+             Piece  slider   = piece_on(sliderSq);
+ 
+-            const Bitboard ray        = ray_pass_bb(sliderSq, s);
+-            const Bitboard discovered = ray & sliderAttacks & occupiedNoK;
++            // The attacks from s along this line end at the slider and at the piece that
++            // the slider attacks through s, if there is one.
++            const Bitboard line       = line_mask_bb(s, sliderSq);
++            const Bitboard discovered = (line & sliderAttacks & occupiedNoK) ^ sliderSq;
+ 
+             assert(!more_than_one(discovered));
+-            if (discovered && (ray & noRaysContainingBB) != noRaysContainingBB)
++
++            // A move along the line changes nothing on it. Its path is empty, so that its
++            // other end cannot lie behind the slider, where this test would be wrong.
++            if (discovered && !(line & noRaysContainingBB))
+             {
+                 const Square threatenedSq = lsb(discovered);
+                 const Piece  threatenedPc = piece_on(threatenedSq);
+diff --git a/src/position.h b/src/position.h
+index 3394b58f0..b55f34122 100644
+--- a/src/position.h
++++ b/src/position.h
+@@ -214,7 +214,7 @@ class Position {
+     Color      sideToMove;
+     bool       chess960;
+     Dirties    scratchDirties;
+-    u16        stateIdx;
++    u32        stateIdx;
+     StateInfo* st;
+     StateInfo  stateInfos[MAX_HIST];
+ };
+diff --git a/src/types.h b/src/types.h
+index e465e4ab5..3221f2b80 100644
+--- a/src/types.h
++++ b/src/types.h
+@@ -423,11 +423,13 @@ constexpr Direction pawn_push(Color c) { return c == WHITE ? NORTH : SOUTH; }
+ constexpr Key make_key(u64 seed) { return seed * 6364136223846793005ULL + 1442695040888963407ULL; }
+ 
+ 
+-enum MoveType : u16 {
++// Small numbers instead of the two upper bits of a move: comparing with 16-bit
++// constants stalls the instruction decoders of Intel CPUs (length-changing prefix).
++enum MoveType : u8 {
+     NORMAL,
+-    PROMOTION  = 1 << 14,
+-    EN_PASSANT = 2 << 14,
+-    CASTLING   = 3 << 14
++    PROMOTION,
++    EN_PASSANT,
++    CASTLING
+ };
+ 
+ // A move needs 16 bits to be stored
+@@ -453,7 +455,7 @@ class Move {
+ 
+     template<MoveType T>
+     static constexpr Move make(Square from, Square to, PieceType pt = KNIGHT) {
+-        return Move(T + ((pt - KNIGHT) << 12) + (from << 6) + to);
++        return Move((T << 14) + ((pt - KNIGHT) << 12) + (from << 6) + to);
+     }
+ 
+     constexpr Square from_sq() const {
+@@ -466,7 +468,7 @@ class Move {
+         return Square(data & 0x3F);
+     }
+ 
+-    constexpr MoveType type_of() const { return MoveType(data & (3 << 14)); }
++    constexpr MoveType type_of() const { return MoveType(data >> 14); }
+ 
+     constexpr PieceType promotion_type() const { return PieceType(((data >> 12) & 3) + KNIGHT); }
+ 

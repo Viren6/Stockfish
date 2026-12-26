@@ -1,0 +1,42 @@
+# Speed of single patches (folder races) against their base: trained builds with the compiler of the machine, all processors busy. races/list.txt: NAME BASE ("-" = Stockfish main).
+# Starts when one of its own files changes on the branch speedtest, or by hand. Reads only, needs no secrets.
+name: races
+on:
+  push:
+    branches: [ speedtest ]
+    paths: [ "races/**", "race.sh", ".github/workflows/races.yml" ]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: races-${{ github.sha }}
+  cancel-in-progress: false
+env:
+  COMMIT: 081a29c11188417690398143f650d58d10aa2cf4
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    outputs:
+      m: ${{ steps.l.outputs.m }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { persist-credentials: false }
+      - id: l
+        run: python3 -c "import json; print('m=' + json.dumps([dict(zip(('n', 'b', 'o'), l.split())) for l in open('races/list.txt') if l.strip()]))" >> $GITHUB_OUTPUT
+  race:
+    needs: list
+    name: ${{ matrix.c.n }} ${{ matrix.c.o }}
+    runs-on: ${{ matrix.c.o }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        c: ${{ fromJSON(needs.list.outputs.m) }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { persist-credentials: false }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with: { repository: official-stockfish/Stockfish, ref: "${{ env.COMMIT }}", path: tree, persist-credentials: false }
+      - run: |
+          b="${{ matrix.c.b }}"; [ "$b" = "-" ] && b=""
+          bash race.sh ${{ matrix.c.n }} $b

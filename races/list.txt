@@ -1,0 +1,11 @@
+small_speedups - ubuntu-24.04
+small_speedups - ubuntu-24.04
+small_speedups - ubuntu-24.04
+S1 - ubuntu-24.04
+S1 - ubuntu-24.04
+S1 - ubuntu-24.04
+tt - ubuntu-24.04
+tt - ubuntu-24.04
+tt - ubuntu-24.04-arm
+check_info - ubuntu-24.04
+check_info - ubuntu-24.04
