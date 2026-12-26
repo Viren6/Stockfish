@@ -1,10 +1,6 @@
-picker_c - ubuntu-24.04
-picker_c - ubuntu-24.04
-picker_c - ubuntu-24.04
-picker_c - ubuntu-24.04-arm
-pcgen picker_c ubuntu-24.04
-pcgen picker_c ubuntu-24.04
-pcgen picker_c ubuntu-24.04-arm
-pckeys pcgen ubuntu-24.04
-pckeys pcgen ubuntu-24.04
-pckeys pcgen ubuntu-24.04-arm
+picker_d - ubuntu-24.04
+picker_d - ubuntu-24.04
+picker_d - ubuntu-24.04
+picker_d - ubuntu-24.04
+picker_d - ubuntu-24.04-arm
+picker_d - ubuntu-24.04-arm
