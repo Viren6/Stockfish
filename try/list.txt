@@ -1,2 +1,1 @@
-pk1 2753196 all
-pk2 2753196 all
+picker 2753196 all
