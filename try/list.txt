@@ -1,3 +1,6 @@
-picker 2753196 all
-history_updates 2753196 all
-huge_pages 2753196 all
+keys_1 2753196 all
+keys_2 2753196 all
+keys_4 2753196 all
+keys_5 2753196 all
+keys_q 2753196 all
+keys_t 2753196 all

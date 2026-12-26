@@ -18,195 +18,561 @@ index 27b156bb6..e13ab2a8f 100644
  
  #if defined(__clang__)
 diff --git a/src/movegen.cpp b/src/movegen.cpp
-index 6e92c5344..54f87f6d6 100644
+index 6e92c5344..f446911b3 100644
 --- a/src/movegen.cpp
 +++ b/src/movegen.cpp
-@@ -49,7 +49,7 @@ inline Move* splat_pawn_moves(Move* moveList, Bitboard to_bb) {
-     return moveList + popcount(to_bb);
- }
+@@ -33,252 +33,75 @@ namespace Stockfish {
  
+ namespace {
+ 
+-#if defined(USE_AVX512ICL)
+-
+-template<Direction offset>
+-inline Move* splat_pawn_moves(Move* moveList, Bitboard to_bb) {
+-    assert(popcount(to_bb) <= 8);  // <= 8 pawns per side
+-
+-    const __m128i toSquares =
+-      _mm_cvtepi8_epi16(_mm512_castsi512_si128(_mm512_maskz_compress_epi8(to_bb, AllSquares)));
+-    const __m128i fromSquares = _mm_subs_epi16(toSquares, _mm_set1_epi16(offset));
+-    const __m128i moves       = _mm_or_si128(_mm_slli_epi16(fromSquares, Move::FromSqShift),
+-                                             _mm_slli_epi16(toSquares, Move::ToSqShift));
+-
+-    _mm_storeu_si128(reinterpret_cast<__m128i*>(moveList), moves);
+-    return moveList + popcount(to_bb);
+-}
+-
 -inline Move* splat_moves(Move* moveList, Square from, Bitboard to_bb) {
-+inline Move* splat_moves(Move* moveList, PieceType, Square from, Bitboard to_bb) {
-     assert(popcount(to_bb) <= 32);  // Q can attack up to 27 squares
+-    assert(popcount(to_bb) <= 32);  // Q can attack up to 27 squares
+-
+-    const __m512i fromVec = _mm512_set1_epi16(Move(from, SQUARE_ZERO).raw());
+-    const __m512i toSquares =
+-      _mm512_cvtepi8_epi16(_mm512_castsi512_si256(_mm512_maskz_compress_epi8(to_bb, AllSquares)));
+-    const __m512i moves = _mm512_or_si512(fromVec, _mm512_slli_epi16(toSquares, Move::ToSqShift));
+-
+-    _mm512_storeu_si512(moveList, moves);
+-    return moveList + popcount(to_bb);
+-}
++// Writes the moves to a list
++class ListSink {
++   public:
++    explicit ListSink(Move* moveList) :
++        last(moveList) {}
  
-     const __m512i fromVec = _mm512_set1_epi16(Move(from, SQUARE_ZERO).raw());
-@@ -73,7 +73,7 @@ inline Move* splat_pawn_moves(Move* moveList, Bitboard to_bb) {
-     return moveList;
- }
- 
+-#else
+-
+-template<Direction offset>
+-inline Move* splat_pawn_moves(Move* moveList, Bitboard to_bb) {
+-    while (to_bb)
+-    {
+-        Square to   = pop_lsb(to_bb);
+-        *moveList++ = Move(to - offset, to);
+-    }
+-    return moveList;
+-}
+-
 -inline Move* splat_moves(Move* moveList, Square from, Bitboard to_bb) {
-+inline Move* splat_moves(Move* moveList, PieceType, Square from, Bitboard to_bb) {
-     while (to_bb)
-         *moveList++ = Move(from, pop_lsb(to_bb));
-     return moveList;
-@@ -81,8 +81,22 @@ inline Move* splat_moves(Move* moveList, Square from, Bitboard to_bb) {
- 
- #endif
+-    while (to_bb)
+-        *moveList++ = Move(from, pop_lsb(to_bb));
+-    return moveList;
+-}
+-
+-#endif
++    Move* end() const { return last; }
  
 -template<GenType Type, Direction D, bool Enemy>
 -Move* make_promotions(Move* moveList, [[maybe_unused]] Square to) {
-+// The same two for a list of groups. Most of the groups have no targets: the next one then takes
-+// their place, which needs no branch.
-+template<Direction offset>
-+inline MoveGroup* splat_pawn_moves(MoveGroup* moveList, Bitboard to_bb) {
-+    // Move(to - offset, to) is 64 * (to - offset) + to
-+    *moveList = {to_bb, -64 * isize(offset), 65, PAWN, SQ_A1};
-+    return moveList + bool(to_bb);
-+}
-+
-+inline MoveGroup* splat_moves(MoveGroup* moveList, PieceType pt, Square from, Bitboard to_bb) {
-+    *moveList = {to_bb, Move(from, SQUARE_ZERO).raw(), 1, pt, from};
-+    return moveList + bool(to_bb);
-+}
-+
-+template<GenType Type, Direction D, bool Enemy, typename Entry>
-+Entry* make_promotions(Entry* moveList, [[maybe_unused]] Square to) {
++    void move(Move m) { *last++ = m; }
  
-     constexpr bool          all  = Type == EVASIONS || Type == ALL;
-     [[maybe_unused]] Square from = to - D;
-@@ -101,8 +115,8 @@ Move* make_promotions(Move* moveList, [[maybe_unused]] Square to) {
- }
- 
- 
+-    constexpr bool          all  = Type == EVASIONS || Type == ALL;
+-    [[maybe_unused]] Square from = to - D;
+-
+-    if constexpr (Type == CAPTURES || all)
+-        *moveList++ = Move::make<PROMOTION>(from, to, QUEEN);
+-
+-    if constexpr ((Type == CAPTURES && Enemy) || (Type == QUIETS && !Enemy) || all)
+-    {
+-        *moveList++ = Move::make<PROMOTION>(from, to, ROOK);
+-        *moveList++ = Move::make<PROMOTION>(from, to, BISHOP);
+-        *moveList++ = Move::make<PROMOTION>(from, to, KNIGHT);
+-    }
+-
+-    return moveList;
+-}
+-
+-
 -template<Color Us, GenType Type>
 -Move* generate_pawn_moves(const Position& pos, Move* moveList, Bitboard target) {
-+template<Color Us, GenType Type, typename Entry>
-+Entry* generate_pawn_moves(const Position& pos, Entry* moveList, Bitboard target) {
+-
+-    static_assert(Type != ALL, "Unsupported type in generate_pawn_moves()");
+-
+-    constexpr Color     Them     = ~Us;
+-    constexpr Bitboard  TRank7BB = (Us == WHITE ? Rank7BB : Rank2BB);
+-    constexpr Bitboard  TRank3BB = (Us == WHITE ? Rank3BB : Rank6BB);
+-    constexpr Direction Up       = pawn_push(Us);
+-    constexpr Direction UpRight  = (Us == WHITE ? NORTH_EAST : SOUTH_WEST);
+-    constexpr Direction UpLeft   = (Us == WHITE ? NORTH_WEST : SOUTH_EAST);
+-
+-    const Bitboard emptySquares = ~pos.pieces();
+-    const Bitboard enemies      = Type == EVASIONS ? pos.checkers() : pos.pieces(Them);
+-    const Bitboard pinned       = pos.blockers_for_king(Us);
+-    const Square   ksq          = pos.square<KING>(Us);
+-
+-    const Bitboard pawnsOn7        = pos.pieces(Us, PAWN) & TRank7BB;
+-    const Bitboard pawnsNotOn7     = pos.pieces(Us, PAWN) & ~TRank7BB;
+-    const Bitboard pushable        = ~pinned | file_bb(ksq);
+-    const Bitboard canCaptureLeft  = ~pinned | Attacks::antidiag_mask_bb(ksq);
+-    const Bitboard canCaptureRight = ~pinned | Attacks::diag_mask_bb(ksq);
++#if defined(USE_AVX512ICL)
  
-     static_assert(Type != ALL, "Unsupported type in generate_pawn_moves()");
+-    // Single and double pawn pushes, no promotions
+-    if constexpr (Type != CAPTURES)
+-    {
+-        Bitboard b1 = shift(pawnsNotOn7 & pushable, Up) & emptySquares;
+-        Bitboard b2 = shift(b1 & TRank3BB, Up) & emptySquares;
++    template<Direction Offset>
++    void pawn_moves(Bitboard to_bb) {
++        assert(popcount(to_bb) <= 8);  // <= 8 pawns per side
  
-@@ -189,8 +203,8 @@ Move* generate_pawn_moves(const Position& pos, Move* moveList, Bitboard target)
- }
+-        if constexpr (Type == EVASIONS)  // Consider only blocking squares
+-        {
+-            b1 &= target;
+-            b2 &= target;
+-        }
++        const __m128i toSquares =
++          _mm_cvtepi8_epi16(_mm512_castsi512_si128(_mm512_maskz_compress_epi8(to_bb, AllSquares)));
++        const __m128i fromSquares = _mm_subs_epi16(toSquares, _mm_set1_epi16(Offset));
++        const __m128i moves       = _mm_or_si128(_mm_slli_epi16(fromSquares, Move::FromSqShift),
++                                                 _mm_slli_epi16(toSquares, Move::ToSqShift));
  
- 
--template<PieceType Pt>
--Move* generate_moves(const Position& pos, Move* moveList, Bitboard target, Color us) {
-+template<PieceType Pt, typename Entry>
-+Entry* generate_moves(const Position& pos, Entry* moveList, Bitboard target, Color us) {
- 
-     static_assert(Pt != KING && Pt != PAWN, "Unsupported piece type in generate_moves()");
- 
-@@ -203,7 +217,7 @@ Move* generate_moves(const Position& pos, Move* moveList, Bitboard target, Color
-         Square   from = pop_lsb(bb);
-         Bitboard b    = Attacks::attacks_bb(Pt, from, pos.pieces()) & target;
- 
--        moveList = splat_moves(moveList, from, b);
-+        moveList = splat_moves(moveList, Pt, from, b);
+-        moveList = splat_pawn_moves<Up>(moveList, b1);
+-        moveList = splat_pawn_moves<Up + Up>(moveList, b2);
++        _mm_storeu_si128(reinterpret_cast<__m128i*>(last), moves);
++        last += popcount(to_bb);
      }
  
-     if constexpr (Pt != KNIGHT)  // pinned knights cannot move
-@@ -215,7 +229,7 @@ Move* generate_moves(const Position& pos, Move* moveList, Bitboard target, Color
-             Bitboard b    = Attacks::attacks_bb(Pt, from, pos.pieces()) & target;
-             b &= Attacks::line_bb(ksq, from);
+-    // Promotions and underpromotions
+-    if (pawnsOn7)
+-    {
+-        Bitboard b1 = shift(pawnsOn7 & canCaptureRight, UpRight) & enemies;
+-        Bitboard b2 = shift(pawnsOn7 & canCaptureLeft, UpLeft) & enemies;
+-        Bitboard b3 = shift(pawnsOn7 & pushable, Up) & emptySquares;
+-
+-        if constexpr (Type == EVASIONS)
+-            b3 &= target;
+-
+-        while (b1)
+-            moveList = make_promotions<Type, UpRight, true>(moveList, pop_lsb(b1));
++    void piece_moves(PieceType, Square from, Bitboard to_bb) {
++        assert(popcount(to_bb) <= 32);  // Q can attack up to 27 squares
  
--            moveList = splat_moves(moveList, from, b);
-+            moveList = splat_moves(moveList, Pt, from, b);
+-        while (b2)
+-            moveList = make_promotions<Type, UpLeft, true>(moveList, pop_lsb(b2));
++        const __m512i fromVec   = _mm512_set1_epi16(Move(from, SQUARE_ZERO).raw());
++        const __m512i toSquares = _mm512_cvtepi8_epi16(
++          _mm512_castsi512_si256(_mm512_maskz_compress_epi8(to_bb, AllSquares)));
++        const __m512i moves =
++          _mm512_or_si512(fromVec, _mm512_slli_epi16(toSquares, Move::ToSqShift));
+ 
+-        while (b3)
+-            moveList = make_promotions<Type, Up, false>(moveList, pop_lsb(b3));
++        _mm512_storeu_si512(last, moves);
++        last += popcount(to_bb);
+     }
+ 
+-    // Standard and en passant captures
+-    if constexpr (Type == CAPTURES || Type == EVASIONS)
+-    {
+-        Bitboard b1 = shift(pawnsNotOn7 & canCaptureRight, UpRight) & enemies;
+-        Bitboard b2 = shift(pawnsNotOn7 & canCaptureLeft, UpLeft) & enemies;
+-
+-        moveList = splat_pawn_moves<UpRight>(moveList, b1);
+-        moveList = splat_pawn_moves<UpLeft>(moveList, b2);
+-
+-        const Square epSq = pos.ep_square();
++#else
+ 
+-        if (epSq != SQ_NONE)
++    template<Direction Offset>
++    void pawn_moves(Bitboard to_bb) {
++        while (to_bb)
+         {
+-            assert(rank_of(epSq) == relative_rank(Us, RANK_6));
+-
+-            b1 = pawnsNotOn7
+-               & ((canCaptureRight & shift(square_bb(epSq), -UpRight))
+-                  | (canCaptureLeft & shift(square_bb(epSq), -UpLeft)));
+-            assert(b1);
+-
+-            while (b1)
+-                *moveList++ = Move::make<EN_PASSANT>(pop_lsb(b1), epSq);
++            Square to = pop_lsb(to_bb);
++            *last++   = Move(to - Offset, to);
          }
      }
  
-@@ -224,14 +238,18 @@ Move* generate_moves(const Position& pos, Move* moveList, Bitboard target, Color
+-    return moveList;
+-}
+-
+-
+-template<PieceType Pt>
+-Move* generate_moves(const Position& pos, Move* moveList, Bitboard target, Color us) {
+-
+-    static_assert(Pt != KING && Pt != PAWN, "Unsupported piece type in generate_moves()");
+-
+-    const Square   ksq    = pos.square<KING>(us);
+-    const Bitboard pinned = pos.blockers_for_king(us);
+-
+-    Bitboard bb = pos.pieces(us, Pt) & ~pinned;
+-    while (bb)
+-    {
+-        Square   from = pop_lsb(bb);
+-        Bitboard b    = Attacks::attacks_bb(Pt, from, pos.pieces()) & target;
+-
+-        moveList = splat_moves(moveList, from, b);
++    void piece_moves(PieceType, Square from, Bitboard to_bb) {
++        while (to_bb)
++            *last++ = Move(from, pop_lsb(to_bb));
+     }
+ 
+-    if constexpr (Pt != KNIGHT)  // pinned knights cannot move
+-    {
+-        bb = pos.pieces(us, Pt) & pinned;
+-        while (bb)
+-        {
+-            Square   from = pop_lsb(bb);
+-            Bitboard b    = Attacks::attacks_bb(Pt, from, pos.pieces()) & target;
+-            b &= Attacks::line_bb(ksq, from);
+-
+-            moveList = splat_moves(moveList, from, b);
+-        }
+-    }
++#endif
+ 
+-    return moveList;
+-}
++   private:
++    Move* last;
++};
  
  }  // namespace
  
-+// For promotions, en passant and castling
-+void MoveGroup::operator=(Move m) {
-+    *this = {square_bb(m.to_sq()), m.raw(), 0, m.type_of() == CASTLING ? KING : PAWN, m.from_sq()};
-+}
+-
+-// <CAPTURES>     Generates all legal captures plus queen promotions
+-// <QUIETS>       Generates all legal non-captures and underpromotions
+-// <EVASIONS>     Generates all legal check evasions
+-//
+-// Returns a pointer to the end of the move list.
+ template<GenType Type>
+ Move* generate(const Position& pos, Move* moveList) {
  
- // <CAPTURES>     Generates all legal captures plus queen promotions
- // <QUIETS>       Generates all legal non-captures and underpromotions
- // <EVASIONS>     Generates all legal check evasions
- //
- // Returns a pointer to the end of the move list.
--template<GenType Type>
--Move* generate(const Position& pos, Move* moveList) {
-+template<GenType Type, typename Entry>
-+Entry* generate(const Position& pos, Entry* moveList) {
- 
-     static_assert(Type != ALL, "Unsupported type in generate()");
-     assert((Type == EVASIONS) == bool(pos.checkers()));
-@@ -260,7 +278,7 @@ Move* generate(const Position& pos, Move* moveList) {
- 
-     Bitboard b = Attacks::attacks_bb(KING, ksq) & target;
-     if (b)
+-    static_assert(Type != ALL, "Unsupported type in generate()");
+-    assert((Type == EVASIONS) == bool(pos.checkers()));
+-
+-    const Color  us  = pos.side_to_move();
+-    const Square ksq = pos.square<KING>(us);
+-    Bitboard     target;
+-
+-    // Skip generating non-king moves when in double check
+-    if (Type != EVASIONS || !more_than_one(pos.checkers()))
+-    {
+-        target = Type == EVASIONS ? Attacks::between_bb(ksq, lsb(pos.checkers()))
+-               : Type == CAPTURES ? pos.pieces(~us)
+-                                  : ~pos.pieces();  // QUIETS
+-
+-        moveList = us == WHITE ? generate_pawn_moves<WHITE, Type>(pos, moveList, target)
+-                               : generate_pawn_moves<BLACK, Type>(pos, moveList, target);
+-        moveList = generate_moves<KNIGHT>(pos, moveList, target, us);
+-        moveList = generate_moves<BISHOP>(pos, moveList, target, us);
+-        moveList = generate_moves<ROOK>(pos, moveList, target, us);
+-        moveList = generate_moves<QUEEN>(pos, moveList, target, us);
+-    }
+-
+-    if constexpr (Type == EVASIONS)
+-        target = ~pos.pieces(us);
+-
+-    Bitboard b = Attacks::attacks_bb(KING, ksq) & target;
+-    if (b)
 -        moveList = splat_moves(moveList, ksq, b & ~pos.threats_by(ALL_PIECES));
-+        moveList = splat_moves(moveList, KING, ksq, b & ~pos.threats_by(ALL_PIECES));
- 
-     if (Type == QUIETS && pos.can_castle(us & ANY_CASTLING))
-     {
-@@ -282,9 +300,10 @@ Move* generate(const Position& pos, Move* moveList) {
+-
+-    if (Type == QUIETS && pos.can_castle(us & ANY_CASTLING))
+-    {
+-        for (CastlingRights cr : {us & KING_SIDE, us & QUEEN_SIDE})
+-        {
+-            if (!pos.can_castle(cr) || pos.castling_impeded(cr))
+-                continue;
+-
+-            Square rookSquare = pos.castling_rook_square(cr);
+-            Square to         = relative_square(us, rookSquare > ksq ? SQ_G1 : SQ_C1);
+-
+-            if (!(Attacks::between_bb(ksq, to) & pos.threats_by(ALL_PIECES))
+-                && !(pos.blockers_for_king(us) & rookSquare))
+-                *moveList++ = Move::make<CASTLING>(ksq, rookSquare);
+-        }
+-    }
+-
+-    return moveList;
++    ListSink sink(moveList);
++    generate_to<Type>(pos, sink);
++    return sink.end();
  }
  
  // Explicit template instantiations
--template Move* generate<CAPTURES>(const Position&, Move*);
--template Move* generate<QUIETS>(const Position&, Move*);
--template Move* generate<EVASIONS>(const Position&, Move*);
-+template Move*      generate<CAPTURES>(const Position&, Move*);
-+template Move*      generate<QUIETS>(const Position&, Move*);
-+template Move*      generate<EVASIONS>(const Position&, Move*);
-+template MoveGroup* generate<QUIETS>(const Position&, MoveGroup*);
- 
- // generate<ALL> generates all the legal moves in the given position
- 
 diff --git a/src/movegen.h b/src/movegen.h
-index 124410cbd..f9f4be1c1 100644
+index 124410cbd..7b9e46065 100644
 --- a/src/movegen.h
 +++ b/src/movegen.h
-@@ -35,20 +35,24 @@ enum GenType {
+@@ -20,14 +20,17 @@
+ #define MOVEGEN_H_INCLUDED
+ 
+ #include <algorithm>  // IWYU pragma: keep
++#include <cassert>
++#include <initializer_list>
+ 
++#include "attacks.h"
++#include "bitboard.h"
+ #include "misc.h"
++#include "position.h"
+ #include "types.h"
+ 
+ namespace Stockfish {
+ 
+-class Position;
+-
+ enum GenType {
+     CAPTURES,
+     QUIETS,
+@@ -35,18 +38,204 @@ enum GenType {
      ALL
  };
  
 -struct ExtMove: public Move {
 -    int value;
--
++template<GenType Type, Direction D, bool Enemy, typename Sink>
++void make_promotions(Sink& sink, [[maybe_unused]] Square to) {
+ 
 -    void operator=(Move m) { data = m.raw(); }
--
++    constexpr bool          all  = Type == EVASIONS || Type == ALL;
++    [[maybe_unused]] Square from = to - D;
+ 
 -    // Inhibit unwanted implicit conversions to Move
 -    // with an ambiguity that yields to a compile error.
 -    operator float() const = delete;
-+// The moves of a piece, or the pushes of all pawns by one square or by two, as a set of target
-+// squares. The move to a square is Move(first + step * square).
-+struct MoveGroup {
-+    void operator=(Move m);  // a group of one move
+-};
++    if constexpr (Type == CAPTURES || all)
++        sink.move(Move::make<PROMOTION>(from, to, QUEEN));
 +
-+    Bitboard  targets;
-+    isize     first, step;
-+    PieceType pt;
-+    Square    from;  // of a piece, not used for pawns
- };
++    if constexpr ((Type == CAPTURES && Enemy) || (Type == QUIETS && !Enemy) || all)
++    {
++        sink.move(Move::make<PROMOTION>(from, to, ROOK));
++        sink.move(Move::make<PROMOTION>(from, to, BISHOP));
++        sink.move(Move::make<PROMOTION>(from, to, KNIGHT));
++    }
++}
++
++
++template<Color Us, GenType Type, typename Sink>
++void generate_pawn_moves(const Position& pos, Sink& sink, Bitboard target) {
++
++    static_assert(Type != ALL, "Unsupported type in generate_pawn_moves()");
++
++    constexpr Color     Them     = ~Us;
++    constexpr Bitboard  TRank7BB = (Us == WHITE ? Rank7BB : Rank2BB);
++    constexpr Bitboard  TRank3BB = (Us == WHITE ? Rank3BB : Rank6BB);
++    constexpr Direction Up       = pawn_push(Us);
++    constexpr Direction UpRight  = (Us == WHITE ? NORTH_EAST : SOUTH_WEST);
++    constexpr Direction UpLeft   = (Us == WHITE ? NORTH_WEST : SOUTH_EAST);
++
++    const Bitboard emptySquares = ~pos.pieces();
++    const Bitboard enemies      = Type == EVASIONS ? pos.checkers() : pos.pieces(Them);
++    const Bitboard pinned       = pos.blockers_for_king(Us);
++    const Square   ksq          = pos.square<KING>(Us);
++
++    const Bitboard pawnsOn7        = pos.pieces(Us, PAWN) & TRank7BB;
++    const Bitboard pawnsNotOn7     = pos.pieces(Us, PAWN) & ~TRank7BB;
++    const Bitboard pushable        = ~pinned | file_bb(ksq);
++    const Bitboard canCaptureLeft  = ~pinned | Attacks::antidiag_mask_bb(ksq);
++    const Bitboard canCaptureRight = ~pinned | Attacks::diag_mask_bb(ksq);
++
++    // Single and double pawn pushes, no promotions
++    if constexpr (Type != CAPTURES)
++    {
++        Bitboard b1 = shift(pawnsNotOn7 & pushable, Up) & emptySquares;
++        Bitboard b2 = shift(b1 & TRank3BB, Up) & emptySquares;
++
++        if constexpr (Type == EVASIONS)  // Consider only blocking squares
++        {
++            b1 &= target;
++            b2 &= target;
++        }
++
++        sink.template pawn_moves<Up>(b1);
++        sink.template pawn_moves<Up + Up>(b2);
++    }
++
++    // Promotions and underpromotions
++    if (pawnsOn7)
++    {
++        Bitboard b1 = shift(pawnsOn7 & canCaptureRight, UpRight) & enemies;
++        Bitboard b2 = shift(pawnsOn7 & canCaptureLeft, UpLeft) & enemies;
++        Bitboard b3 = shift(pawnsOn7 & pushable, Up) & emptySquares;
++
++        if constexpr (Type == EVASIONS)
++            b3 &= target;
++
++        while (b1)
++            make_promotions<Type, UpRight, true>(sink, pop_lsb(b1));
++
++        while (b2)
++            make_promotions<Type, UpLeft, true>(sink, pop_lsb(b2));
++
++        while (b3)
++            make_promotions<Type, Up, false>(sink, pop_lsb(b3));
++    }
++
++    // Standard and en passant captures
++    if constexpr (Type == CAPTURES || Type == EVASIONS)
++    {
++        Bitboard b1 = shift(pawnsNotOn7 & canCaptureRight, UpRight) & enemies;
++        Bitboard b2 = shift(pawnsNotOn7 & canCaptureLeft, UpLeft) & enemies;
++
++        sink.template pawn_moves<UpRight>(b1);
++        sink.template pawn_moves<UpLeft>(b2);
++
++        const Square epSq = pos.ep_square();
++
++        if (epSq != SQ_NONE)
++        {
++            assert(rank_of(epSq) == relative_rank(Us, RANK_6));
++
++            b1 = pawnsNotOn7
++               & ((canCaptureRight & shift(square_bb(epSq), -UpRight))
++                  | (canCaptureLeft & shift(square_bb(epSq), -UpLeft)));
++            assert(b1);
++
++            while (b1)
++                sink.move(Move::make<EN_PASSANT>(pop_lsb(b1), epSq));
++        }
++    }
++}
++
++
++template<PieceType Pt, typename Sink>
++void generate_moves(const Position& pos, Sink& sink, Bitboard target, Color us) {
++
++    static_assert(Pt != KING && Pt != PAWN, "Unsupported piece type in generate_moves()");
++
++    const Square   ksq    = pos.square<KING>(us);
++    const Bitboard pinned = pos.blockers_for_king(us);
++
++    Bitboard bb = pos.pieces(us, Pt) & ~pinned;
++    while (bb)
++    {
++        Square   from = pop_lsb(bb);
++        Bitboard b    = Attacks::attacks_bb(Pt, from, pos.pieces()) & target;
++
++        sink.piece_moves(Pt, from, b);
++    }
++
++    if constexpr (Pt != KNIGHT)  // pinned knights cannot move
++    {
++        bb = pos.pieces(us, Pt) & pinned;
++        while (bb)
++        {
++            Square   from = pop_lsb(bb);
++            Bitboard b    = Attacks::attacks_bb(Pt, from, pos.pieces()) & target;
++            b &= Attacks::line_bb(ksq, from);
++
++            sink.piece_moves(Pt, from, b);
++        }
++    }
++}
++
++
++// <CAPTURES>     Generates all legal captures plus queen promotions
++// <QUIETS>       Generates all legal non-captures and underpromotions
++// <EVASIONS>     Generates all legal check evasions
++//
++// The moves are handed over in groups to a sink with these functions:
++//
++// template<Direction Offset>
++// void pawn_moves(Bitboard to)                              each from the square `to - Offset`
++// void piece_moves(PieceType pt, Square from, Bitboard to)
++// void move(Move m)                                         promotions, en passant and castling
++template<GenType Type, typename Sink>
++void generate_to(const Position& pos, Sink& sink) {
++
++    static_assert(Type != ALL, "Unsupported type in generate()");
++    assert((Type == EVASIONS) == bool(pos.checkers()));
++
++    const Color  us  = pos.side_to_move();
++    const Square ksq = pos.square<KING>(us);
++    Bitboard     target;
++
++    // Skip generating non-king moves when in double check
++    if (Type != EVASIONS || !more_than_one(pos.checkers()))
++    {
++        target = Type == EVASIONS ? Attacks::between_bb(ksq, lsb(pos.checkers()))
++               : Type == CAPTURES ? pos.pieces(~us)
++                                  : ~pos.pieces();  // QUIETS
++
++        if (us == WHITE)
++            generate_pawn_moves<WHITE, Type>(pos, sink, target);
++        else
++            generate_pawn_moves<BLACK, Type>(pos, sink, target);
++        generate_moves<KNIGHT>(pos, sink, target, us);
++        generate_moves<BISHOP>(pos, sink, target, us);
++        generate_moves<ROOK>(pos, sink, target, us);
++        generate_moves<QUEEN>(pos, sink, target, us);
++    }
++
++    if constexpr (Type == EVASIONS)
++        target = ~pos.pieces(us);
++
++    Bitboard b = Attacks::attacks_bb(KING, ksq) & target;
++    if (b)
++        sink.piece_moves(KING, ksq, b & ~pos.threats_by(ALL_PIECES));
++
++    if (Type == QUIETS && pos.can_castle(us & ANY_CASTLING))
++    {
++        for (CastlingRights cr : {us & KING_SIDE, us & QUEEN_SIDE})
++        {
++            if (!pos.can_castle(cr) || pos.castling_impeded(cr))
++                continue;
++
++            Square rookSquare = pos.castling_rook_square(cr);
++            Square to         = relative_square(us, rookSquare > ksq ? SQ_G1 : SQ_C1);
  
 -inline bool operator<(const ExtMove& f, const ExtMove& s) { return f.value < s.value; }
-+// The most groups of quiet moves are 2 of pushes, 8 * 3 underpromotions, 8 of the other pieces and
-+// 2 of castling. One place more is needed behind the last one.
-+constexpr int MAX_GROUPS = 37;
++            if (!(Attacks::between_bb(ksq, to) & pos.threats_by(ALL_PIECES))
++                && !(pos.blockers_for_king(us) & rookSquare))
++                sink.move(Move::make<CASTLING>(ksq, rookSquare));
++        }
++    }
++}
  
--template<GenType>
--Move* generate(const Position& pos, Move* moveList);
-+// Writes a list of moves or, for the quiet ones, of groups of moves
-+template<GenType, typename Entry>
-+Entry* generate(const Position& pos, Entry* moveList);
++// Writes the moves to a list and returns a pointer to its end
+ template<GenType>
+ Move* generate(const Position& pos, Move* moveList);
  
- // The MoveList struct wraps the generate() function and returns a convenient
- // list of moves. Using MoveList is sometimes preferable to directly calling
 diff --git a/src/movepick.cpp b/src/movepick.cpp
-index eb35ab211..5ce8f6b72 100644
+index eb35ab211..782fa884a 100644
 --- a/src/movepick.cpp
 +++ b/src/movepick.cpp
-@@ -21,11 +21,10 @@
+@@ -21,13 +21,7 @@
  #include <algorithm>  // IWYU pragma: keep
  #include <array>
  #include <cassert>
 -#include <cstring>  // IWYU pragma: keep
-+#include <initializer_list>
  #include <limits>
 -#include <utility>
- 
+-
 -#if defined(USE_AVX2)
-+#if defined(USE_AVX512ICL)
-     #include <immintrin.h>
- #endif
+-    #include <immintrin.h>
+-#endif
  
-@@ -41,7 +40,8 @@ enum Stages : i8 {
+ #include "bitboard.h"
+ #include "misc.h"
+@@ -41,7 +35,8 @@ enum Stages : i8 {
  
      GOOD_CAPTURE,
      GOOD_QUIET,
@@ -216,7 +582,7 @@ index eb35ab211..5ce8f6b72 100644
  
      QSEARCH,
  
-@@ -61,348 +61,93 @@ constexpr auto ScaledPieceValue = [] {
+@@ -61,347 +56,61 @@ constexpr auto ScaledPieceValue = [] {
      return values;
  }();
  
@@ -224,26 +590,15 @@ index eb35ab211..5ce8f6b72 100644
 -// Sorts up to 16 moves.
 -struct MoveSorter {
 -    static constexpr int MAX_ELEMENTS = 16;
-+// Quiet moves with a score above this one are tried before the bad captures
-+constexpr int GoodQuietThreshold = -14000;
- 
+-
 -    // Set the uninitialized move values to INT_MIN, so that they sort less than any other move
 -    __m512i sortedValues = _mm512_set1_epi32(std::numeric_limits<int>::min());
 -    __m512i sortedMoves  = _mm512_setzero_si512();
-+// The key of a move is KeyScale * score - index in the list. Descending keys therefore mean
-+// descending scores, and the order of generation among equal scores.
-+constexpr int KeyShift = 8;
-+constexpr int KeyScale = 1 << KeyShift;
-+constexpr int NoKey    = std::numeric_limits<int>::min();
-+static_assert(KeyScale >= MAX_MOVES);
- 
+-
 -    void insert(const ExtMove& m) {
 -        const __m512i move  = _mm512_set1_epi32(m.raw());
 -        const __m512i value = _mm512_set1_epi32(m.value);
-+constexpr int make_key(int score, int index) { return KeyScale * score - index; }
-+constexpr int index_of(int key) { return -key & (KeyScale - 1); }
-+constexpr int score_of(int key) { return (key + index_of(key)) / KeyScale; }
- 
+-
 -        assert(m.value > std::numeric_limits<int>::min());
 -        const u16 below = _mm512_cmplt_epi32_mask(sortedValues, value);
 -
@@ -268,15 +623,30 @@ index eb35ab211..5ce8f6b72 100644
 -                _mm512_mask_storeu_epi64(moves + offset, (1 << storeCount) - 1, extMoves);
 -            }
 -        };
-+#ifdef USE_AVX512ICL
- 
+-
 -        write(0, _mm512_setr_epi32(0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23));
 -        write(8, _mm512_setr_epi32(8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31));
 -    }
--};
-+// The histories by [piece][to] summed up, one row of 64 squares for each type of our pieces
-+struct alignas(64) QuietSums {
-+    int rows[PIECE_TYPE_NB][SQUARE_NB];
++// Quiet moves with a score above this one are tried before the bad captures
++constexpr int GoodQuietThreshold = -14000;
++
++// The key of a move is KeyScale * score - index in the list. Descending keys therefore mean
++// descending scores, and the order of generation among equal scores.
++constexpr int KeyScale = 256;
++constexpr int NoKey    = std::numeric_limits<int>::min();
++static_assert(KeyScale >= MAX_MOVES);
++
++constexpr int make_key(int score, int index) { return KeyScale * score - index; }
++constexpr int index_of(int key) { return -key & (KeyScale - 1); }
++constexpr int score_of(int key) { return (key + index_of(key)) / KeyScale; }
++
++// Quiet moves that are scored together: those of one piece, or the pushes of the pawns
++struct MoveGroup {
++    Bitboard  targets;
++    isize     first, step;  // the move to a square is Move(first + step * square)
++    PieceType pt;
++    Square    from;  // SQ_A1 for pawns, for which it does not matter
+ };
  
 -    #ifdef USE_AVX512ICL
 -
@@ -323,14 +693,8 @@ index eb35ab211..5ce8f6b72 100644
 -            if (bool(i & Length) == bool(i & Step))
 -                mask |= 1 << i;
 -        return mask;
-+    // Place of a square in its row, as the unpack instructions leave them
-+    static constexpr auto Slots = [] {
-+        std::array<u8, SQUARE_NB> slots{};
-+        for (int s = 0; s < SQUARE_NB; ++s)
-+            slots[s] = u8((s & 35) | ((s & 4) << 2) | ((s & 24) >> 1));
-+        return slots;
-     }();
- 
+-    }();
+-
 -    const __m512i y =
 -      Step < 4 ? _mm512_shuffle_epi32(x, Shuffle) : _mm512_shuffle_i32x4(x, x, Shuffle);
 -    const __m512i result = _mm512_mask_max_epi32(_mm512_min_epi32(x, y), Maxima, x, y);
@@ -385,9 +749,7 @@ index eb35ab211..5ce8f6b72 100644
 -    const __m512i unused    = _mm512_set1_epi32(std::numeric_limits<int>::min());
 -    const __m512i reverse   = _mm512_sub_epi32(_mm512_set1_epi32(15), lanes);
 -    __m512i       sorted[4] = {unused, unused, unused, unused};
-+    // The first history counts twice
-+    void set_row(PieceType pt, const std::array<const i16*, 6>& histories) {
- 
+-
 -    // Prefix: Sort the keys with a bitonic network
 -    for (int i = 0; i < count; i += 16)
 -    {
@@ -405,8 +767,16 @@ index eb35ab211..5ce8f6b72 100644
 -            first              = merge_quiet_keys<16>(_mm512_max_epi32(prev, last));
 -        }
 -        sorted[0] = first;
--    }
--
++// Takes the quiet moves from the generator. They are scored afterwards, in a single loop: scored
++// right here, that loop would be in the program once for every call of the functions below.
++class GroupSink {
++   public:
++    template<Direction Offset>
++    void pawn_moves(Bitboard targets) {
++        // Move(to - Offset, to) is 64 * (to - Offset) + to
++        add({targets, -64 * isize(Offset), 65, PAWN, SQ_A1});
+     }
+ 
 -    // Combine the prefix and suffix
 -    for (int i = 0; i < n; i += 16)
 -    {
@@ -428,7 +798,9 @@ index eb35ab211..5ce8f6b72 100644
 -        };
 -
 -        MoveSorter{gather(scores), gather(moves)}.write_sorted(dst + i, std::min(16, n - i));
--    }
++    void piece_moves(PieceType pt, Square from, Bitboard targets) {
++        add({targets, Move(from, SQ_A1).raw(), 1, pt, from});
+     }
 -}
 -
 -    #endif  // USE_AVX512ICL
@@ -446,33 +818,35 @@ index eb35ab211..5ce8f6b72 100644
 -
 -    int     values[MAX_ELEMENTS];
 -    ExtMove moves[MAX_ELEMENTS];
--
+ 
 -    MoveSorter() {
 -        for (int& v : values)
 -            v = std::numeric_limits<int>::min();
--    }
--
++    // Underpromotions and castling
++    void move(Move m) {
++        const PieceType pt = m.type_of() == CASTLING ? KING : PAWN;
++        add({square_bb(m.to_sq()), m.raw(), 0, pt, m.from_sq()});
+     }
+ 
 -    template<int N>
 -    void write_ranked(ExtMove* dst, int n) const {
 -        constexpr int CHUNKS = N / LANES;
 -        Vec           vals[CHUNKS], index[CHUNKS];
--
++    const MoveGroup* begin() const { return groups; }
++    const MoveGroup* end() const { return groups + count; }
+ 
 -        for (int k = 0; k < CHUNKS; ++k)
 -        {
 -            std::memcpy(&vals[k], values + k * LANES, sizeof(Vec));
 -            for (int l = 0; l < LANES; ++l)
 -                index[k][l] = k * LANES + l;
 -        }
-+        const __m512i twoOne = _mm512_set1_epi32(0x00010002);
-+        const __m512i oneOne = _mm512_set1_epi16(1);
- 
+-
 -        for (int i = 0; i < n; ++i)
-+        for (int i = 0; i < SQUARE_NB; i += 32)
-         {
+-        {
 -            const int v    = values[i];
 -            int       rank = 0;
-+            const auto load = [&](int h) { return _mm512_loadu_si512(histories[h] + i); };
- 
+-
 -            assert(v > std::numeric_limits<int>::min());
 -    #ifdef USE_AVX2
 -            // Count one sign bit per comparison, including earlier moves tied with v.
@@ -485,25 +859,20 @@ index eb35ab211..5ce8f6b72 100644
 -            Vec above = {};
 -            for (int k = 0; k < CHUNKS; ++k)
 -                above -= Vec(vals[k] > v + Vec(index[k] < i));
-+            const __m512i h0 = load(0), h1 = load(1), h2 = load(2);
-+            const __m512i h3 = load(3), h4 = load(4), h5 = load(5);
- 
+-
 -            for (int l = 0; l < LANES; ++l)
 -                rank += above[l];
 -    #endif
-+            __m512i lo = _mm512_madd_epi16(_mm512_unpacklo_epi16(h0, h1), twoOne);
-+            __m512i hi = _mm512_madd_epi16(_mm512_unpackhi_epi16(h0, h1), twoOne);
-+            lo         = _mm512_dpwssd_epi32(lo, _mm512_unpacklo_epi16(h2, h3), oneOne);
-+            hi         = _mm512_dpwssd_epi32(hi, _mm512_unpackhi_epi16(h2, h3), oneOne);
-+            lo         = _mm512_dpwssd_epi32(lo, _mm512_unpacklo_epi16(h4, h5), oneOne);
-+            hi         = _mm512_dpwssd_epi32(hi, _mm512_unpackhi_epi16(h4, h5), oneOne);
- 
--            dst[rank] = moves[i];
-+            _mm512_store_si512(&rows[pt][i], lo);
-+            _mm512_store_si512(&rows[pt][i + 16], hi);
-         }
-     }
 -
+-            dst[rank] = moves[i];
+-        }
++   private:
++    // Many groups are empty. The next one takes their place, which needs no branch.
++    void add(const MoveGroup& group) {
++        groups[count] = group;
++        count += bool(group.targets);
+     }
+ 
 -    void write_sorted(ExtMove* dst, isize count) {
 -        assert(count <= MAX_ELEMENTS);
 -
@@ -517,10 +886,13 @@ index eb35ab211..5ce8f6b72 100644
 -        else
 -            write_ranked<32>(dst, int(count));
 -    }
++    // At most 16 pieces, among them 8 pawns with three underpromotions each, and castling
++    MoveGroup groups[40];
++    int       count = 0;
  };
 -#endif
 -
- 
+-
 -// Sort moves in descending order up to and including a given limit.
 -// The order of moves smaller than the limit is left unspecified.
 -void partial_insertion_sort(ExtMove* begin, ExtMove* end, int limit) {
@@ -535,19 +907,7 @@ index eb35ab211..5ce8f6b72 100644
 -            std::swap(begin[0], begin[1]);
 -        return;
 -    }
-+// One bit for each type of piece, so that a byte can hold a set of them
-+constexpr int type_bit(PieceType pt) { return 128 >> pt; }
-+
-+// Transposes the bitboards of all types of pieces: byte s of the result is the set of those types
-+// whose bitboard contains square s.
-+__m512i types_by_square(const Bitboard* byType) {
-+    static constexpr auto ByRank = [] {
-+        std::array<u8, 64> index{};
-+        for (int i = 0; i < 64; ++i)
-+            index[i] = u8(8 * (i % 8) + i / 8);
-+        return index;
-+    }();
- 
+-
 -#ifdef USE_AVX512ICL
 -    if (limit != std::numeric_limits<int>::min() && end - begin <= 64)
 -    {
@@ -555,19 +915,9 @@ index eb35ab211..5ce8f6b72 100644
 -        return;
 -    }
 -#endif
-+    const __m512i ranks =
-+      _mm512_permutexvar_epi8(_mm512_loadu_si512(ByRank.data()), _mm512_loadu_si512(byType));
-+    return _mm512_gf2p8affine_epi64_epi8(_mm512_set1_epi64(0x8040201008040201), ranks, 0);
-+}
- 
+-
 -    ExtMove *sortedEnd = begin, *p = begin;
-+// The values at 16 places of a table, loaded one by one: gather instructions are slower
-+// on AMD CPUs and, since the microcode updates against Downfall, on Intel CPUs.
-+template<typename T>
-+__m512i look_up(const T* table, __m512i places) {
-+    alignas(64) u32 p[16];
-+    _mm512_store_si512(p, places);
- 
+-
 -#ifdef USE_AVX512
 -    MoveSorter sorter;
 -    for (; p < end; ++p)
@@ -575,8 +925,7 @@ index eb35ab211..5ce8f6b72 100644
 -        {
 -            if (sortedEnd - begin >= MoveSorter::MAX_ELEMENTS)  // sorter full
 -                break;
-+    const auto at = [&](int i) { return int(table[p[i]]); };
- 
+-
 -            sorter.insert(*p);
 -            *p = *sortedEnd++;
 -        }
@@ -603,17 +952,14 @@ index eb35ab211..5ce8f6b72 100644
 -
 -            sorter.values[count] = p->value;
 -            sorter.moves[count]  = *p;
-+    return _mm512_setr_epi32(at(0), at(1), at(2), at(3), at(4), at(5), at(6), at(7), at(8), at(9),
-+                             at(10), at(11), at(12), at(13), at(14), at(15));
-+}
- 
+-
 -            *p = p[(begin + count - p) & -isize(keep)];
 -            count += keep;
 -        }
 -    sorter.write_sorted(begin, count);
 -    sortedEnd = begin + count;
- #endif
- 
+-#endif
+-
 -    for (; p < end; ++p)
 -        if (p->value >= limit)
 -        {
@@ -624,33 +970,35 @@ index eb35ab211..5ce8f6b72 100644
 -            *q = tmp;
 -        }
 -}
--
+ 
  }  // namespace
  
- 
-@@ -449,115 +194,364 @@ MovePicker::MovePicker(const Position& p, Move ttm, int th, const CapturePieceTo
+@@ -449,115 +158,229 @@ MovePicker::MovePicker(const Position& p, Move ttm, int th, const CapturePieceTo
      stage       = ttm && pos.capture_stage(ttm) && pos.legal(ttm) ? TT : INIT_FIRST_STAGE;
  }
  
 -// Assigns a numerical value to each move in a list, used for sorting.
 -// Captures are ordered by Most Valuable Victim (MVV), preferring captures
 -// with a good history. Quiet moves are ordered using the history tables.
--template<GenType Type>
++// Generates captures or evasions and assigns a numerical value to each, used for ordering.
++// Captures are ordered by Most Valuable Victim (MVV), preferring captures with a good history.
+ template<GenType Type>
 -ExtMove* MovePicker::generate_and_score() {
--
++sf_never_inline void MovePicker::generate_and_score() {
+ 
 -    static_assert(Type == CAPTURES || Type == QUIETS || Type == EVASIONS, "Wrong type");
-+// The scores of the quiet moves need a row of six tables for each type of piece we have. The tables
-+// are large and shared by the threads, so that most of the rows are not in the cache.
-+// Always inline, since GCC 12 and 13 drop the call of a function that only prefetches.
-+sf_always_inline void MovePicker::prefetch_quiet_histories() const {
++    static_assert(Type == CAPTURES || Type == EVASIONS, "Wrong type");
  
 -    const Color us = pos.side_to_move();
-+    const Color us       = pos.side_to_move();
-+    const auto& pawnHist = sharedHistory->pawn_entry(pos);
++    size = int(generate<Type>(pos, moves) - moves);
++
++    [[maybe_unused]] const Bitboard threats =
++      Type == CAPTURES && size ? pos.threats_by(ALL_PIECES) : 0;
  
 -    [[maybe_unused]] Bitboard threatByLesser[KING + 1];
 -    if constexpr (Type == QUIETS)
-+    for (PieceType pt = PAWN; pt <= KING; ++pt)
++    int best = NoKey;
++    for (int i = 0; i < size; ++i)
      {
 -        threatByLesser[PAWN]   = 0;
 -        threatByLesser[KNIGHT] = threatByLesser[BISHOP] = pos.threats_by(PAWN);
@@ -658,34 +1006,35 @@ index eb35ab211..5ce8f6b72 100644
 -          pos.threats_by(KNIGHT) | pos.threats_by(BISHOP) | threatByLesser[KNIGHT];
 -        threatByLesser[QUEEN] = pos.threats_by(ROOK) | threatByLesser[ROOK];
 -        threatByLesser[KING]  = 0;
-+        // For a type that we do not have, the rows of the king once more: this needs no branch
-+        const Piece pc = make_piece(us, pos.pieces(us, pt) ? pt : KING);
++        const Move   m             = moves[i];
++        const Square to            = m.to_sq();
++        const Piece  capturedPiece = pos.piece_on(to);
 +
-+        // A row fills two cache lines
-+        for (Square s : {SQ_A1, SQ_A5})
-+        {
-+            prefetch(&pawnHist[pc][s]);
-+            for (int i : {0, 1, 2, 3, 5})
-+                prefetch(&(*continuationHistory[i])[pc][s]);
-+        }
++        int value;
++
++        if constexpr (Type == CAPTURES)
++            value =
++              capture_entry(*captureHistory, pos, m, threats) + ScaledPieceValue<7>[capturedPiece];
++
++        else if (pos.capture_stage(m))
++            value = PieceValue[capturedPiece] + (1 << 20);
++
++        else
++            value = (*mainHistory)[pos.side_to_move()][m.raw()]
++                  + (*continuationHistory[0])[pos.moved_piece(m)][to];
++
++        keys[i] = make_key(value, i);
++        best    = std::max(best, keys[i]);
      }
++    finish_keys<CaptureBlock>(best);
 +}
  
 -    const MoveList<Type> ml(pos);  // move generation
-+// Generates captures or evasions and assigns a numerical value to each, used for ordering.
-+// Captures are ordered by Most Valuable Victim (MVV), preferring captures with a good history.
-+template<GenType Type>
-+sf_never_inline void MovePicker::generate_and_score() {
-+
-+    static_assert(Type == CAPTURES || Type == EVASIONS, "Wrong type");
-+
-+    // The quiet moves come next, if no capture is good enough
-+    if (Type == CAPTURES && first_stage == GOOD_CAPTURE && !skipQuiets)
-+        prefetch_quiet_histories();
-+
-+    size = int(generate<Type>(pos, moves) - moves);
++// Generates the quiet moves and scores them with the histories
++template<>
++sf_never_inline void MovePicker::generate_and_score<QUIETS>() {
  
-     [[maybe_unused]] const Bitboard threats =
+-    [[maybe_unused]] const Bitboard threats =
 -      Type == CAPTURES && ml.size() ? pos.threats_by(ALL_PIECES) : 0;
 -
 -    const auto* mainHist = Type != CAPTURES ? &(*mainHistory)[us] : nullptr;
@@ -700,67 +1049,56 @@ index eb35ab211..5ce8f6b72 100644
 -
 -    ExtMove* it = cur;
 -    for (const Move move : ml)
-+      Type == CAPTURES && size ? pos.threats_by(ALL_PIECES) : 0;
-+
-+    int best = NoKey;
-+    for (int i = 0; i < size; ++i)
-     {
+-    {
 -        ExtMove& m = *it++;
 -        m          = move;
-+        const Move   m             = moves[i];
-+        const Square to            = m.to_sq();
-+        const Piece  capturedPiece = pos.piece_on(to);
++    const Color us = pos.side_to_move();
  
 -        const Square    from          = m.from_sq();
 -        const Square    to            = m.to_sq();
 -        const Piece     pc            = pos.moved_piece(m);
 -        const PieceType pt            = type_of(pc);
 -        const Piece     capturedPiece = pos.piece_on(to);
-+        int value;
++    GroupSink groups;
++    generate_to<QUIETS>(pos, groups);
  
-         if constexpr (Type == CAPTURES)
+-        if constexpr (Type == CAPTURES)
 -            m.value = capture_entry(*captureHistory, pos, move, threats)
 -                    + ScaledPieceValue<7>[capturedPiece];
-+            value =
-+              capture_entry(*captureHistory, pos, m, threats) + ScaledPieceValue<7>[capturedPiece];
++    Bitboard threatByLesser[KING + 1];
++    threatByLesser[PAWN]   = 0;
++    threatByLesser[KNIGHT] = threatByLesser[BISHOP] = pos.threats_by(PAWN);
++    threatByLesser[ROOK] = pos.threats_by(KNIGHT) | pos.threats_by(BISHOP) | threatByLesser[KNIGHT];
++    threatByLesser[QUEEN] = pos.threats_by(ROOK) | threatByLesser[ROOK];
++    threatByLesser[KING]  = 0;
++
++    const auto& mainHist = (*mainHistory)[us];
  
 -        else if constexpr (Type == QUIETS)
-+        else if (pos.capture_stage(m))
-+            value = PieceValue[capturedPiece] + (1 << 20);
++    // Six tables by [piece][to], all read at the same place
++    const auto* pawnHist = &sharedHistory->pawn_entry(pos)[NO_PIECE][SQ_A1];
++    const auto* ch0      = &(*continuationHistory[0])[NO_PIECE][SQ_A1];
++    const auto* ch1      = &(*continuationHistory[1])[NO_PIECE][SQ_A1];
++    const auto* ch2      = &(*continuationHistory[2])[NO_PIECE][SQ_A1];
++    const auto* ch3      = &(*continuationHistory[3])[NO_PIECE][SQ_A1];
++    const auto* ch5      = &(*continuationHistory[5])[NO_PIECE][SQ_A1];
 +
-+        else
-+            value = (*mainHistory)[pos.side_to_move()][m.raw()]
-+                  + (*continuationHistory[0])[pos.moved_piece(m)][to];
++    int n = 0, best = NoKey;
 +
-+        keys[i] = make_key(value, i);
-+        best    = std::max(best, keys[i]);
-+    }
-+    finish_keys<CaptureBlock>(best);
-+}
++    for (const MoveGroup& group : groups)
++    {
++        const int       first  = n;
++        const PieceType pt     = group.pt;
++        const usize     row    = SQUARE_NB * usize(make_piece(us, pt));
++        const Bitboard  lesser = threatByLesser[pt];
 +
-+#ifdef USE_AVX512ICL
++        // bonus for escaping an attack by a lesser piece
++        // and penalty for moving to a square threatened by one
++        const int weight    = ScaledPieceValue<20>[pt];
++        const int escape    = lesser & group.from ? weight : 0;
++        const int threats[] = {escape, escape - weight};
 +
-+// Generates the quiet moves and scores them with the histories, 16 at a time.
-+// Returns the largest key.
-+int MovePicker::score_quiets() {
-+
-+    // For each type of piece, those that are worth less
-+    alignas(64) static constexpr auto LesserTypes = [] {
-+        std::array<int, PIECE_NB> types{};
-+        types[KNIGHT] = types[BISHOP] = type_bit(PAWN);
-+        types[ROOK]                   = types[KNIGHT] | type_bit(KNIGHT) | type_bit(BISHOP);
-+        types[QUEEN]                  = types[ROOK] | type_bit(ROOK);
-+        return types;
-+    }();
-+
-+    const Color us       = pos.side_to_move();
-+    const auto& mainHist = (*mainHistory)[us];
-+    const auto& pawnHist = sharedHistory->pawn_entry(pos);
-+
-+    // Adding the histories up by rows reads every cache line once, and all rows at the same time
-+    QuietSums sums;
-+    for (PieceType pt = PAWN; pt <= KING; ++pt)
-+        if (pos.pieces(us, pt))
++        for (Bitboard b = group.targets; b; ++n)
          {
 -            // Use a local accumulator to eliminate redundant stores to m.value
 -
@@ -786,126 +1124,8 @@ index eb35ab211..5ce8f6b72 100644
 -                value += 16384;
 -
 -            m.value = value;
-+            const Piece pc  = make_piece(us, pt);
-+            const auto  row = [](const auto& entries) {
-+                static_assert(sizeof(entries) == sizeof(i16) * SQUARE_NB);
-+                return reinterpret_cast<const i16*>(&entries);
-+            };
-+            sums.set_row(pt,
-+                         {row(pawnHist[pc]), row((*continuationHistory[0])[pc]),
-+                          row((*continuationHistory[1])[pc]), row((*continuationHistory[2])[pc]),
-+                          row((*continuationHistory[3])[pc]), row((*continuationHistory[5])[pc])});
-         }
- 
--        else  // Type == EVASIONS
-+    size = int(generate<QUIETS>(pos, moves) - moves);
-+
-+    // One byte for each square
-+    const __m512i board   = _mm512_loadu_si512(pos.piece_array().data());
-+    const __m512i slots   = _mm512_loadu_si512(QuietSums::Slots.data());
-+    const __m512i threats = types_by_square(pos.all_threats());
-+    const __m512i checks  = types_by_square(pos.all_check_squares());
-+
-+    // Both take the index from the lowest bits of each 32-bit lane
-+    const auto by_square = [](__m512i bytes, __m512i squares) {
-+        return _mm512_maskz_permutexvar_epi8(0x1111111111111111, squares, bytes);
-+    };
-+    const auto by_type = [](const auto& table, __m512i types) {
-+        return _mm512_permutexvar_epi32(types, _mm512_loadu_si512(table.data()));
-+    };
-+
-+    const __m512i lanes = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(AllSquares));
-+    const __m512i noKey = _mm512_set1_epi32(NoKey);
-+    __m512i       best  = noKey;
-+
-+    for (int i = 0; i < size; i += 16)
-+    {
-+        const u16     valid = u16(_bzhi_u32(0xFFFF, size - i));
-+        const __m512i m     = _mm512_maskz_cvtepu16_epi32(
-+          valid, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(moves + i)));
-+        const __m512i from = _mm512_srli_epi32(m, Move::FromSqShift);
-+        const __m512i pt   = _mm512_and_si512(by_square(board, from), _mm512_set1_epi32(7));
-+
-+        // histories
-+        const __m512i cell = _mm512_add_epi32(_mm512_slli_epi32(pt, 6), by_square(slots, m));
-+        const __m512i main = look_up(reinterpret_cast<const i16*>(&mainHist), m);
-+        __m512i       value =
-+          _mm512_add_epi32(look_up(&sums.rows[0][0], cell), _mm512_slli_epi32(main, 1));
-+
-+        // penalty for moving to a square threatened by a lesser piece
-+        // or bonus for escaping an attack by a lesser piece.
-+        const __m512i lesser = by_type(LesserTypes, pt);
-+        const __m512i weight = by_type(ScaledPieceValue<20>, pt);
-+        const u16     into   = _mm512_test_epi32_mask(by_square(threats, m), lesser);
-+        const u16     outOf  = _mm512_test_epi32_mask(by_square(threats, from), lesser);
-+        value                = _mm512_mask_sub_epi32(value, into, value, weight);
-+        value                = _mm512_mask_add_epi32(value, outOf, value, weight);
-+
-+        // bonus for checks
-+        const __m512i typeBit  = _mm512_srlv_epi32(_mm512_set1_epi32(type_bit(NO_PIECE_TYPE)), pt);
-+        const u16     checking = _mm512_mask_test_epi32_mask(valid, by_square(checks, m), typeBit);
-+        u32           good     = 0;
-+        for (u32 b = checking; b; b &= b - 1)
-+            good |= u32(pos.see_ge(moves[i + lsb(b)], -75)) << lsb(b);
-+        value = _mm512_mask_add_epi32(value, u16(good), value, _mm512_set1_epi32(16384));
-+
-+        // make_key()
-+        const __m512i index = _mm512_add_epi32(lanes, _mm512_set1_epi32(i));
-+        const __m512i key =
-+          _mm512_mask_sub_epi32(noKey, valid, _mm512_slli_epi32(value, KeyShift), index);
-+        _mm512_storeu_si512(keys + i, key);
-+        best = _mm512_max_epi32(best, key);
-+    }
-+
-+    return _mm512_reduce_max_epi32(best);
-+}
-+
-+#else
-+
-+// Generates the quiet moves and scores them with the histories. Returns the largest key.
-+int MovePicker::score_quiets() {
-+
-+    const Color us = pos.side_to_move();
-+
-+    MoveGroup        groups[MAX_GROUPS];
-+    const MoveGroup* end = generate<QUIETS>(pos, groups);
-+
-+    Bitboard threatByLesser[KING + 1];
-+    threatByLesser[PAWN]   = 0;
-+    threatByLesser[KNIGHT] = threatByLesser[BISHOP] = pos.threats_by(PAWN);
-+    threatByLesser[ROOK] = pos.threats_by(KNIGHT) | pos.threats_by(BISHOP) | threatByLesser[KNIGHT];
-+    threatByLesser[QUEEN] = pos.threats_by(ROOK) | threatByLesser[ROOK];
-+    threatByLesser[KING]  = 0;
-+
-+    const auto& mainHist = (*mainHistory)[us];
-+
-+    // Six tables by [piece][to], all read at the same place
-+    const auto* pawnHist = &sharedHistory->pawn_entry(pos)[NO_PIECE][SQ_A1];
-+    const auto* ch0      = &(*continuationHistory[0])[NO_PIECE][SQ_A1];
-+    const auto* ch1      = &(*continuationHistory[1])[NO_PIECE][SQ_A1];
-+    const auto* ch2      = &(*continuationHistory[2])[NO_PIECE][SQ_A1];
-+    const auto* ch3      = &(*continuationHistory[3])[NO_PIECE][SQ_A1];
-+    const auto* ch5      = &(*continuationHistory[5])[NO_PIECE][SQ_A1];
-+
-+    int n = 0, best = NoKey;
-+
-+    for (const MoveGroup* group = groups; group != end; ++group)
-+    {
-+        const int       start  = n;
-+        const PieceType pt     = group->pt;
-+        const usize     row    = SQUARE_NB * usize(make_piece(us, pt));
-+        const Bitboard  lesser = threatByLesser[pt];
-+
-+        // bonus for escaping an attack by a lesser piece
-+        // and penalty for moving to a square threatened by one
-+        const int weight    = ScaledPieceValue<20>[pt];
-+        const int escape    = lesser & group->from ? weight : 0;
-+        const int threats[] = {escape, escape - weight};
-+
-+        for (Bitboard b = group->targets; b; ++n)
-+        {
 +            const usize to   = pop_lsb(b);
-+            const usize move = group->first + group->step * to;
++            const usize move = group.first + group.step * to;
 +            const usize cell = row + to;
 +
 +            int value = 2 * mainHist[move];
@@ -920,46 +1140,37 @@ index eb35ab211..5ce8f6b72 100644
 +            moves[n] = Move(u16(move));
 +            keys[n]  = make_key(value, n);
 +            best     = std::max(best, keys[n]);
-+        }
-+
+         }
+ 
+-        else  // Type == EVASIONS
 +        // Bonus for checks. There are few of them, so they are looked for afterwards: the targets
 +        // below its square tell the place of a move.
-+        for (Bitboard b = group->targets & pos.check_squares(pt); b;)
-         {
--            if (pos.capture_stage(m))
--                m.value = PieceValue[capturedPiece] + (1 << 28);
--            else
--                m.value = (*mainHist)[m.raw()] + (*ch0)[pc][to];
++        for (Bitboard b = group.targets & pos.check_squares(pt); b;)
++        {
 +            const Square to = pop_lsb(b);
-+            const int    i  = start + popcount(group->targets & (square_bb(to) - 1));
++            const int    i  = first + popcount(group.targets & (square_bb(to) - 1));
 +
 +            if (pos.see_ge(moves[i], -75))
 +                best = std::max(best, keys[i] += KeyScale * 16384);
-         }
-     }
--    return it;
++        }
++    }
 +
 +    size = n;
-+    return best;
- }
- 
--// Returns the next move satisfying a predicate function.
-+#endif
-+
-+template<>
-+sf_never_inline void MovePicker::generate_and_score<QUIETS>() {
-+
-+    int best = score_quiets();
 +
 +    if (ply < LOW_PLY_HISTORY_SIZE)
 +    {
 +        best = NoKey;
 +        for (int i = 0; i < size; ++i)
-+        {
+         {
+-            if (pos.capture_stage(m))
+-                m.value = PieceValue[capturedPiece] + (1 << 28);
+-            else
+-                m.value = (*mainHist)[m.raw()] + (*ch0)[pc][to];
 +            keys[i] += KeyScale * (8 * (*lowPlyHistory)[ply][moves[i].raw()] / (1 + ply));
 +            best = std::max(best, keys[i]);
-+        }
-+    }
+         }
+     }
+-    return it;
 +
 +    finish_keys<QuietBlock>(best);
 +}
@@ -980,25 +1191,28 @@ index eb35ab211..5ce8f6b72 100644
 +    const int  key  = nextKey;
 +    const Move move = moves[index_of(key)];
 +
-+    // Taken as unsigned numbers, the differences to the smaller keys are larger than all others.
-+    // At least one NoKey is among the keys that are read, so that there always is a smaller one.
++    // As unsigned numbers, the differences to smaller keys are larger than all others
 +    u32 largest = 0;
 +    int first   = 0;
 +    do
 +        for (int i = 0; i < Block; ++i)
 +            largest = std::max(largest, u32(keys[first + i]) - u32(key));
-+    while ((first += Block) <= size);
++    while ((first += Block) < size);
 +
-+    nextKey = int(largest + u32(key));
++    nextKey = largest >> 31 ? int(largest + u32(key)) : NoKey;
 +    return move;
-+}
-+
+ }
+ 
+-// Returns the next move satisfying a predicate function.
 +// Returns the next capture or evasion satisfying a predicate function.
  // This never returns the TT move, as it was emitted before.
  template<typename Pred>
 -Move MovePicker::select(Pred filter) {
 +sf_never_inline Move MovePicker::select(Pred filter) {
-+
+ 
+-    for (; cur < endCur; ++cur)
+-        if (*cur != ttMove && filter())
+-            return *cur++;
 +    while (nextKey != NoKey)
 +    {
 +        const int  score = score_of(nextKey);
@@ -1007,10 +1221,10 @@ index eb35ab211..5ce8f6b72 100644
 +        if (move != ttMove && filter(move, score))
 +            return move;
 +    }
-+
-+    return Move::none();
-+}
-+
+ 
+     return Move::none();
+ }
+ 
 +// Returns the next one of the good or of the bad quiet moves, i.e. of those with a score above
 +// GoodQuietThreshold and of the others. This never returns the TT move.
 +sf_never_inline Move MovePicker::next_quiet(bool good) {
@@ -1026,13 +1240,10 @@ index eb35ab211..5ce8f6b72 100644
 +        if (const Move move = pick_best<QuietBlock>(); move != ttMove)
 +            return move;
 +    }
- 
--    for (; cur < endCur; ++cur)
--        if (*cur != ttMove && filter())
--            return *cur++;
++
 +    if (good && limit <= GoodQuietThreshold)
 +        return Move::none();
- 
++
 +    // Every move that has been picked makes room for the first one that has not
 +    if (unordered < 0)
 +    {
@@ -1056,9 +1267,9 @@ index eb35ab211..5ce8f6b72 100644
 +    }
 +
 +    nextUnordered = unordered;  // once more for the bad ones
-     return Move::none();
- }
- 
++    return Move::none();
++}
++
  // This is the most important method of the MovePicker class. We emit one
  // new legal move on every call until there are no more moves left,
  // picking the move with the highest score from a list of generated moves.
@@ -1070,7 +1281,7 @@ index eb35ab211..5ce8f6b72 100644
  dispatch:
      switch (stage)
      {
-@@ -567,64 +561,55 @@ dispatch:
+@@ -567,64 +390,55 @@ dispatch:
          return ttMove;
  
      case INIT_FIRST_STAGE :
@@ -1138,12 +1349,12 @@ index eb35ab211..5ce8f6b72 100644
 -        endCur = endBadMoves;
 +        stage = BAD_CAPTURE;
 +        [[fallthrough]];
-+
+ 
+-        stage = BAD_MOVES;
 +    case BAD_CAPTURE :
 +        if (nextBadCapture < badCaptureCount)
 +            return badCaptures[nextBadCapture++];
- 
--        stage = BAD_MOVES;
++
 +        stage = BAD_QUIET;
          [[fallthrough]];
  
@@ -1162,7 +1373,7 @@ index eb35ab211..5ce8f6b72 100644
  
      default :
          assert(false);
-@@ -632,10 +617,4 @@ dispatch:
+@@ -632,10 +446,4 @@ dispatch:
      }
  }
  
@@ -1174,10 +1385,10 @@ index eb35ab211..5ce8f6b72 100644
 -
  }  // namespace Stockfish
 diff --git a/src/movepick.h b/src/movepick.h
-index a678b2a99..4d9f23f69 100644
+index a678b2a99..8f7e590bf 100644
 --- a/src/movepick.h
 +++ b/src/movepick.h
-@@ -52,13 +52,21 @@ class MovePicker {
+@@ -52,13 +52,19 @@ class MovePicker {
                 int);
      MovePicker(const Position&, Move, int, const CapturePieceToHistory*);
      Move next_move();
@@ -1187,8 +1398,6 @@ index a678b2a99..4d9f23f69 100644
     private:
 +    template<GenType T>
 +    void generate_and_score();
-+    int  score_quiets();
-+    void prefetch_quiet_histories() const;
 +
 +    template<int Block>
 +    void finish_keys(int largest);
@@ -1202,7 +1411,7 @@ index a678b2a99..4d9f23f69 100644
  
      const Position&              pos;
      const ButterflyHistory*      mainHistory;
-@@ -67,14 +75,28 @@ class MovePicker {
+@@ -67,14 +73,28 @@ class MovePicker {
      const PieceToHistory**       continuationHistory;
      const SharedHistories*       sharedHistory;
      Move                         ttMove;
@@ -1233,36 +1442,6 @@ index a678b2a99..4d9f23f69 100644
  };
  
  }  // namespace Stockfish
-diff --git a/src/position.h b/src/position.h
-index 3394b58f0..ee688d010 100644
---- a/src/position.h
-+++ b/src/position.h
-@@ -114,6 +114,11 @@ class Position {
-     Bitboard checkers() const;
-     Bitboard blockers_for_king(Color c) const;
-     Bitboard check_squares(PieceType pt) const;
-+
-+    // The arrays behind check_squares() and threats_by(), indexed by piece type
-+    const Bitboard* all_check_squares() const;
-+    const Bitboard* all_threats() const;
-+
-     Bitboard pinners(Color c) const;
- 
-     // Attacks to/from a given square
-@@ -310,6 +315,13 @@ inline Bitboard Position::pinners(Color c) const { return st->pinners[c]; }
- 
- inline Bitboard Position::check_squares(PieceType pt) const { return st->checkSquares[pt]; }
- 
-+inline const Bitboard* Position::all_check_squares() const { return st->checkSquares; }
-+
-+inline const Bitboard* Position::all_threats() const {
-+    threats_by(ALL_PIECES);  // computes them if necessary
-+    return st->threats;
-+}
-+
- inline Key Position::key() const { return adjust_key50(st->key); }
- 
- template<bool AfterMove>
 diff --git a/src/search.cpp b/src/search.cpp
 index b62348390..2bc9147a3 100644
 --- a/src/search.cpp
