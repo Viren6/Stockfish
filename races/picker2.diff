@@ -221,7 +221,7 @@ index 124410cbd..b962ff9be 100644
  // The MoveList struct wraps the generate() function and returns a convenient
  // list of moves. Using MoveList is sometimes preferable to directly calling
 diff --git a/src/movepick.cpp b/src/movepick.cpp
-index eb35ab211..43ea9c2b1 100644
+index eb35ab211..7b4cfeb0c 100644
 --- a/src/movepick.cpp
 +++ b/src/movepick.cpp
 @@ -21,13 +21,7 @@
@@ -248,7 +248,7 @@ index eb35ab211..43ea9c2b1 100644
  
      QSEARCH,
  
-@@ -61,347 +56,18 @@ constexpr auto ScaledPieceValue = [] {
+@@ -61,347 +56,19 @@ constexpr auto ScaledPieceValue = [] {
      return values;
  }();
  
@@ -586,7 +586,8 @@ index eb35ab211..43ea9c2b1 100644
 -#endif
 +// The key of a move is KeyScale * score - index in the list. Descending keys therefore mean
 +// descending scores, and the order of generation among equal scores.
-+constexpr int KeyScale = 256;
++constexpr int KeyShift = 8;
++constexpr int KeyScale = 1 << KeyShift;
 +constexpr int NoKey    = std::numeric_limits<int>::min();
 +static_assert(KeyScale >= MAX_MOVES);
  
@@ -606,7 +607,7 @@ index eb35ab211..43ea9c2b1 100644
  
  }  // namespace
  
-@@ -449,115 +115,230 @@ MovePicker::MovePicker(const Position& p, Move ttm, int th, const CapturePieceTo
+@@ -449,115 +116,230 @@ MovePicker::MovePicker(const Position& p, Move ttm, int th, const CapturePieceTo
      stage       = ttm && pos.capture_stage(ttm) && pos.legal(ttm) ? TT : INIT_FIRST_STAGE;
  }
  
@@ -915,7 +916,7 @@ index eb35ab211..43ea9c2b1 100644
  dispatch:
      switch (stage)
      {
-@@ -567,64 +348,55 @@ dispatch:
+@@ -567,64 +349,55 @@ dispatch:
          return ttMove;
  
      case INIT_FIRST_STAGE :
@@ -1007,7 +1008,7 @@ index eb35ab211..43ea9c2b1 100644
  
      default :
          assert(false);
-@@ -632,10 +404,4 @@ dispatch:
+@@ -632,10 +405,4 @@ dispatch:
      }
  }
  
