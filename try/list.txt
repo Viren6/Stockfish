@@ -1,3 +1,3 @@
-keys1 2753196 all
-keys3 2753196 all
-keys5 2753196 all
+acc 2753196 all
+rows 2753196 all
+few 2753196 all
