@@ -560,7 +560,7 @@ index 81c26334a..c51dda384 100644
                     AccumulatorStack&  accumulatorStack,
                     AccumulatorCaches& cache) const;
 diff --git a/src/nnue/nnue_accumulator.cpp b/src/nnue/nnue_accumulator.cpp
-index 36208a313..e18336b16 100644
+index 36208a313..0479cd4e3 100644
 --- a/src/nnue/nnue_accumulator.cpp
 +++ b/src/nnue/nnue_accumulator.cpp
 @@ -22,7 +22,6 @@
@@ -702,7 +702,7 @@ index 36208a313..e18336b16 100644
          if constexpr (sign == +1)
          {
              acc[k]     = vec_add_16(acc[k], lo);
-@@ -430,262 +390,146 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
+@@ -430,262 +390,149 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
              acc[k + 1] = vec_sub_16(acc[k + 1], hi);
          }
      }
@@ -975,10 +975,13 @@ index 36208a313..e18336b16 100644
 -    for (int i = 0; i < AddedCount; ++i)
 -        addedWeights[i] = &psqWeights[usize(psqAdded[i]) * Dimensions];
 +#if defined(USE_PAIRED_WIDENING_ADD)
++    // Used if the number of rows is odd
 +    rows[count] = ZeroRow.data();
 +    count += count & 1;
 +
-+    const i32*  signs  = &RowSigns[MaxRows - removed];
++    const i32* signs = &RowSigns[MaxRows - removed];
++
++    // Takes back what the offsets of 128 of all rows add up to
 +    const vec_t offset = vec_set_16(i16(128 * (2 * removed - count)));
 +#elif defined(USE_EVEN_ODD_WIDENING)
 +    // Every row to subtract goes with one to add, what is left over is multiplied by its sign
@@ -1068,7 +1071,7 @@ index 36208a313..e18336b16 100644
  }
  
  template<bool Forward>
-@@ -699,44 +543,22 @@ void update_accumulator_incremental(Color                     perspective,
+@@ -699,44 +546,22 @@ void update_accumulator_incremental(Color                     perspective,
      assert(computed.computed[perspective]);
      assert(!target_state.computed[perspective]);
  
@@ -1127,7 +1130,7 @@ index 36208a313..e18336b16 100644
  
      target_state.computed[perspective] = true;
  }
-@@ -754,32 +576,22 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
+@@ -754,32 +579,22 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
      assert(!target_state.computed[WHITE]);
      assert(!target_state.computed[BLACK]);
  
@@ -1176,7 +1179,7 @@ index 36208a313..e18336b16 100644
  
      target_state.computed[WHITE] = true;
      target_state.computed[BLACK] = true;
-@@ -888,38 +700,53 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
+@@ -888,38 +703,53 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
  #endif
  }
  
@@ -1250,7 +1253,7 @@ index 36208a313..e18336b16 100644
  }
  
  void undo_dirty_piece(const DirtyPiece&             dirtyPiece,
-@@ -955,37 +782,21 @@ void update_accumulator_refresh_cache(Color                     perspective,
+@@ -955,37 +785,21 @@ void update_accumulator_refresh_cache(Color                     perspective,
                                        AccumulatorState&         accumulator,
                                        AccumulatorCaches&        cache) {
  
@@ -1299,7 +1302,7 @@ index 36208a313..e18336b16 100644
  }
  
  }
-@@ -1037,71 +848,29 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
+@@ -1037,71 +851,29 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
      Bitboard previousPieceBB = pieceBB;
      undo_dirty_piece(dirtyPiece, previousPieces, previousPieceBB);
  
@@ -1415,7 +1418,7 @@ index 0db11279f..12990ad83 100644
          usize h = 0;
          hash_combine(h, fc_0.get_content_hash());
 diff --git a/src/nnue/nnue_common.h b/src/nnue/nnue_common.h
-index 88115b03f..2ffcdc12a 100644
+index 88115b03f..8cd5a89fc 100644
 --- a/src/nnue/nnue_common.h
 +++ b/src/nnue/nnue_common.h
 @@ -93,16 +93,6 @@ constexpr usize MaxSimdWidth = 32;
@@ -1435,7 +1438,7 @@ index 88115b03f..2ffcdc12a 100644
  // Round n up to be a multiple of base
  template<typename IntType>
  constexpr IntType ceil_to_multiple(IntType n, IntType base) {
-@@ -147,6 +137,43 @@ inline void read_little_endian(std::istream& stream, IntType* out, usize count)
+@@ -147,6 +137,48 @@ inline void read_little_endian(std::istream& stream, IntType* out, usize count)
  }
  
  
@@ -1458,20 +1461,25 @@ index 88115b03f..2ffcdc12a 100644
 +        added += valid & add;
 +    }
 +
-+    static const i8* row(const i8* weights, usize index) { return weights + index * RowSize; }
++    // The index can be out of range, so don't form a pointer into the array
++    static const i8* row(const i8* weights, usize index) {
++        return reinterpret_cast<const i8*>(reinterpret_cast<std::uintptr_t>(weights)
++                                           + index * RowSize);
++    }
 +
-+    // The same, and starts loading the row. An update walks all of its rows side by side, and what
-+    // it waits for are their first lines: the hardware prefetcher can't predict where a row starts,
-+    // but it follows once the first two lines are requested. CPUs without AVX2 are faster with one
-+    // line, and that only in the second level cache.
++    // The same, and starts loading the row. The rows are spread over tables that don't fit in the
++    // caches, so the hardware prefetcher can't predict where a row starts, but it follows once
++    // the first lines are requested. An update walks all of its rows side by side, so these lines
++    // are what it waits for. With AVX2 two of them are faster than four.
 +    static const i8* fetched_row(const i8* weights, usize index) {
-+        const i8* r = row(weights, index);
 +#if defined(USE_AVX2)
-+        prefetch(r);
-+        prefetch(r + CacheLineSize);
++        constexpr usize FetchedLines = 2;
 +#else
-+        prefetch<PrefetchRw::READ, PrefetchLoc::LOW>(r);
++        constexpr usize FetchedLines = 4;
 +#endif
++        const i8* r = row(weights, index);
++        for (usize line = 0; line < FetchedLines; ++line)
++            prefetch(r + line * CacheLineSize);
 +        return r;
 +    }
 +};

@@ -1,3 +1,7 @@
-fours - macos-15-intel
-layer - macos-15-intel
-accumulator - macos-15-intel
+accumulator - ubuntu-24.04
+accumulator - ubuntu-24.04
+accumulator - ubuntu-24.04
+accumulator - ubuntu-24.04
+accumulator - ubuntu-24.04-arm
+kernel - ubuntu-24.04
+kernel - ubuntu-24.04
