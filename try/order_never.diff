@@ -18,7 +18,7 @@ index 27b156bb6..e13ab2a8f 100644
  
  #if defined(__clang__)
 diff --git a/src/nnue/features/full_threats.cpp b/src/nnue/features/full_threats.cpp
-index 1b672a549..48eae45d8 100644
+index 1b672a549..b474db60c 100644
 --- a/src/nnue/features/full_threats.cpp
 +++ b/src/nnue/features/full_threats.cpp
 @@ -37,6 +37,8 @@ struct alignas(64) ThreatLUTs {
@@ -53,7 +53,7 @@ index 1b672a549..48eae45d8 100644
          }
  
          offsets[pt] = offset;
-@@ -101,24 +108,107 @@ constexpr auto init_threat_luts() {
+@@ -101,24 +108,111 @@ constexpr auto init_threat_luts() {
  
  constexpr ThreatLUTs threat_luts = init_threat_luts();
  
@@ -65,7 +65,11 @@ index 1b672a549..48eae45d8 100644
 -    unsigned to_oriented   = u8(to) ^ orientation;
 +// Feature for White with her king on the files e to h, Dimensions or more if there is none.
 +// Two pieces of the same type threaten each other, and only the threat downwards is a feature.
-+static IndexType feature_index(Piece attacker, Square from, Square to, Piece attacked) {
++// Not inlined: MSVC would calculate wrong rows in the loop of features_of_rows().
++static sf_never_inline IndexType feature_index(Piece  attacker,
++                                               Square from,
++                                               Square to,
++                                               Piece  attacked) {
 +    return threat_luts.lut1[attacker][attacked][from < to]
 +         + threat_luts.lut2[type_of(attacker)][from][to];
 +}
@@ -174,7 +178,7 @@ index 1b672a549..48eae45d8 100644
      const Square   ksq                = pos.square<KING>(perspective);
      const Bitboard occupied           = pos.pieces();
      const Bitboard pawnTargets        = pos.pieces(KNIGHT, ROOK);
-@@ -135,7 +225,7 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos,
+@@ -135,7 +229,7 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos,
              Piece     attacked = pos.piece_on(to);
              Piece     attacker = make_piece(c, PAWN);
              IndexType index    = make_index(perspective, attacker, from, to, attacked, ksq);
@@ -183,7 +187,7 @@ index 1b672a549..48eae45d8 100644
          }
      };
  
-@@ -161,91 +251,25 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos,
+@@ -161,91 +255,25 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos,
                      Square    to       = pop_lsb(attacks);
                      Piece     attacked = pos.piece_on(to);
                      IndexType index    = make_index(perspective, attacker, from, to, attacked, ksq);
@@ -1589,7 +1593,7 @@ index 36208a313..41e6f5722 100644
      target.computed[perspective] = true;
  
 diff --git a/src/nnue/nnue_common.h b/src/nnue/nnue_common.h
-index 88115b03f..b21c0ffed 100644
+index 88115b03f..38d2bf42a 100644
 --- a/src/nnue/nnue_common.h
 +++ b/src/nnue/nnue_common.h
 @@ -93,16 +93,6 @@ constexpr usize MaxSimdWidth = 32;
@@ -1609,7 +1613,7 @@ index 88115b03f..b21c0ffed 100644
  // Round n up to be a multiple of base
  template<typename IntType>
  constexpr IntType ceil_to_multiple(IntType n, IntType base) {
-@@ -147,6 +137,74 @@ inline void read_little_endian(std::istream& stream, IntType* out, usize count)
+@@ -147,6 +137,83 @@ inline void read_little_endian(std::istream& stream, IntType* out, usize count)
  }
  
  
@@ -1645,17 +1649,26 @@ index 88115b03f..b21c0ffed 100644
 +    // many for one side as for the other, and these are left out.
 +    void push_turned(const RowLists& other, bool sameHalf) {
 +        const std::uintptr_t change = (sameHalf ? 1 : 3) * RowSize;
-+        const auto           turned = [&](const i8* row) {
-+            return reinterpret_cast<const i8*>(reinterpret_cast<std::uintptr_t>(row) ^ change);
++
++        // Eight rows a step, as one step is enough for nine lists out of ten, and the CPU can't
++        // predict the number of rows. This goes from the inside outwards, and what is written beyond
++        // the ends does no harm.
++        const auto turn_eight = [&](isize first) {
++            UNROLLED_FOR (isize i = first; i < first + 8; ++i)
++                rows[i] = reinterpret_cast<const i8*>(
++                  reinterpret_cast<std::uintptr_t>(other.rows[i]) ^ change);
 +        };
 +
-+        while (removed - rows > other.removed - other.rows)
-+        {
-+            --removed;
-+            *removed = turned(other.rows[removed - rows]);
-+        }
-+        for (; added - rows < other.added - other.rows; ++added)
-+            *added = turned(other.rows[added - rows]);
++        isize begin = removed - rows, end = added - rows;
++        removed = rows + (other.removed - other.rows);
++        added   = rows + (other.added - other.rows);
++
++        do
++            turn_eight(begin -= 8);
++        while (begin > removed - rows);
++        do
++            turn_eight(end);
++        while ((end += 8) < added - rows);
 +    }
 +
 +    // The index can be out of range, so don't form a pointer into the array
