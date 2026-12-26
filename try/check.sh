@@ -38,8 +38,8 @@ i=0; while read -r P BENCH CLASS; do [ "$P" ] || continue; [ $((i++ % PARTS)) = 
                  if [ "$run" ]; then r=$(EXE=./stockfish.exe bash ../tests/signature.sh $BENCH 2>&1) && say "cl $a ok" || fail "cl $a" "$(echo "$r" | head -3 | tr '\n' ' ' | cut -c1-300)"; else say "cl $a built"; fi
                else fail "cl $a" "$(grep -aE 'error|warning' build.log | head -5 | cut -c1-240 | tr '\r\n' ' ~')"; fi; done ;;
     iwyu)    if make -k -j$N analyze COMP=clang ARCH=x86-64-avx2 CXX=include-what-you-use CXXFLAGS="-stdlib=libc++ -Xiwyu --comment_style=long -Xiwyu --mapping=../.github/ci/libcxx17.imp -Xiwyu --error" > build.log 2>&1; then say "includes ok"; else fail includes "$(grep -aE 'should (add|remove) these|^#include|^- #include|^(class|struct|namespace) .*;|^- (class|struct|namespace) |: error:|Error [0-9]' build.log | grep -avE '^include-what-you-use' | awk '/should/ {h=$0; next} {if (h) {print h; h=""} print}' | head -14 | cut -c1-150 | tr '\n' '~')"; fi ;;
-    tsan|ubsan|plain)
-             s=; [ $K = tsan ] && s=sanitize=thread; [ $K = ubsan ] && s=sanitize=undefined; o=none; [ $K = tsan ] && o=sanitizer-thread; [ $K = ubsan ] && o=sanitizer-undefined; make clean > /dev/null 2>&1
+    tsan|ubsan|asan|plain)
+             s=; [ $K = tsan ] && s=sanitize=thread; [ $K = ubsan ] && s=sanitize=undefined; [ $K = asan ] && s=sanitize=address; o=none; [ $K = tsan ] && o=sanitizer-thread; [ $K = ubsan ] && o=sanitizer-undefined; make clean > /dev/null 2>&1
              if CXXFLAGS="-O2 -fno-inline" make -j$N ARCH=x86-64-avx2 $s debug=yes optimize=no build > build.log 2>&1; then
                if timeout 1500 python3 ../tests/instrumented.py --$o ./stockfish > test.log 2>&1; then say "$K tests ok"; else cp test.log build.log; fail "$K tests" "$(grep -aE 'FAILED|WARNING|runtime error|Error|assert' test.log | sort | uniq -c | sort -rn | head -5 | cut -c1-220 | tr '\n' '~')"; fi
                if [ $K = plain ]; then for t in perft reprosearch; do timeout 900 bash ../tests/$t.sh > $t.log 2>&1 && say "$t ok" || { cp $t.log build.log; fail $t "$(tail -3 $t.log | tr '\n' '~' | cut -c1-200)"; }; done; fi
