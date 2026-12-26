@@ -37,13 +37,16 @@
 #include <utility>
 
 #include <fcntl.h>
+#include <sched.h>
 #include <signal.h>
 #include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <poll.h>
 #include <unistd.h>
 #include <limits.h>
@@ -67,6 +70,23 @@ inline void* map_shared(int fd, usize size) noexcept {
     return mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 #endif
 }
+
+#if defined(__linux__)
+constexpr usize CollapseSize = 2 * 1024 * 1024;
+
+// Moves shared memory to huge pages. One request for all of it ends at the first huge page the kernel
+// has no free memory for, and everything behind it would stay on small pages: then ask for them one by
+// one. Memory nobody has written to cannot be collapsed, so whoever creates it touches it first.
+inline void collapse_to_huge_pages(char* mem, usize size, bool creator) noexcept {
+    for (usize i = 0; creator && i < size; i += CollapseSize)
+        mem[i] = 0;
+
+    // EINVAL: this kernel (before Linux 6.1) or this memory does not know the request
+    if (madvise(mem, size, MADV_COLLAPSE) != 0 && errno != EINVAL)
+        for (usize i = 0; i < size; i += CollapseSize)
+            (void) madvise(mem + i, CollapseSize, MADV_COLLAPSE);
+}
+#endif
 
 class SharedMemoryRegistry {
    private:
@@ -202,12 +222,88 @@ struct InitLock {
         lock_fd_(std::move(lock_fd)) {}
 };
 
+#if defined(__linux__) && !defined(__ANDROID__) && defined(O_TMPFILE)
+    #define HAS_HUGE_TMPFS
+
+// A memfd gets huge pages only where the administrator allows it (transparent_hugepage/shmem_enabled,
+// by default "never") or from Linux 6.1 on through MADV_COLLAPSE. A tmpfs mounted with huge=always has
+// them everywhere. Mounting needs no privileges inside a user namespace of one's own: a short-lived
+// child makes one, opens an unnamed file there and hands back the descriptor. The mount is visible to
+// nobody else and disappears with the last descriptor or mapping of the file.
+inline UniqueFd create_huge_memfd() noexcept {
+    int sockets[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0)
+        return {};
+    UniqueFd ours(sockets[0]), theirs(sockets[1]);
+
+    union {
+        cmsghdr header;
+        char    bytes[CMSG_SPACE(sizeof(int))];
+    } control          = {};
+    char   byte        = 0;
+    iovec  iov         = {&byte, 1};
+    msghdr msg         = {};
+    msg.msg_iov        = &iov;
+    msg.msg_iovlen     = 1;
+    msg.msg_control    = control.bytes;
+    msg.msg_controllen = sizeof(control.bytes);
+
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        // Only async-signal-safe calls from here on, other threads may have held locks
+        int fd = -1;
+        if (unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0
+            && mount("none", "/tmp", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC,
+                     "huge=always,mode=0700")
+                 == 0)
+            fd = ::open("/tmp", O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+        if (fd != -1)
+        {
+            cmsghdr* cmsg    = CMSG_FIRSTHDR(&msg);
+            cmsg->cmsg_level = SOL_SOCKET;
+            cmsg->cmsg_type  = SCM_RIGHTS;
+            cmsg->cmsg_len   = CMSG_LEN(sizeof(int));
+            std::memcpy(CMSG_DATA(cmsg), &fd, sizeof(fd));
+            (void) !sendmsg(theirs.get(), &msg, MSG_NOSIGNAL);
+        }
+        _exit(0);
+    }
+    theirs.reset();
+    if (child == -1)
+        return {};
+
+    ssize_t received;
+    do
+        received = recvmsg(ours.get(), &msg, MSG_CMSG_CLOEXEC);
+    while (received < 0 && errno == EINTR);
+    while (waitpid(child, nullptr, 0) < 0 && errno == EINTR)
+    {}
+
+    cmsghdr* cmsg = received > 0 ? CMSG_FIRSTHDR(&msg) : nullptr;
+    if (!cmsg || cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS)
+        return {};
+    int fd;
+    std::memcpy(&fd, CMSG_DATA(cmsg), sizeof(fd));
+    return UniqueFd(fd);
+}
+
+#endif
+
 template<typename T>
 class SharedMemory {
     static_assert(std::is_trivially_copyable_v<T>, "T must be trivially copyable");
     static_assert(!std::is_pointer_v<T>, "T cannot be a pointer type");
 
    private:
+#if defined(__linux__)
+    // Up to the end of the last huge page
+    static constexpr usize MappedSize =
+      (sizeof(T) + detail::CollapseSize - 1) / detail::CollapseSize * detail::CollapseSize;
+#else
+    static constexpr usize MappedSize = sizeof(T);
+#endif
+
     void* mapped_ptr_ = nullptr;
     T*    data_ptr_   = nullptr;  // = mapped_ptr_
 
@@ -248,7 +344,7 @@ class SharedMemory {
             server_thread_.join();
 
         if (mapped_ptr_)
-            munmap(mapped_ptr_, sizeof(T));
+            munmap(mapped_ptr_, MappedSize);
     }
 
     SharedMemory(const SharedMemory&)            = delete;
@@ -503,9 +599,15 @@ class SharedMemory {
 
             if (creator)
             {
-#if defined(MFD_CLOEXEC)
                 // Failed to get it from a peer (no peers, or only dead peers), so create
-                memfd.reset(memfd_create("replicated_data", MFD_CLOEXEC));
+#if defined(MFD_CLOEXEC)
+    #ifdef HAS_HUGE_TMPFS
+                // From Linux 6.1 on there is MADV_COLLAPSE, and no need for a child process
+                if (madvise(nullptr, 0, MADV_COLLAPSE) != 0)
+                    memfd = create_huge_memfd();
+                if (!memfd.is_valid())
+    #endif
+                    memfd.reset(memfd_create("replicated_data", MFD_CLOEXEC));
                 if (!memfd.is_valid())
                     return false;
 #else
@@ -519,38 +621,34 @@ class SharedMemory {
                 unlink(temp_path);
 #endif
 
-                if (ftruncate(memfd.get(), sizeof(T)) != 0)
+                if (ftruncate(memfd.get(), MappedSize) != 0)
                     return false;
             }
 
             assert(memfd.is_valid());
 
             // Try to map the memfd
-            T* mapped_mem = static_cast<T*>(detail::map_shared(memfd.get(), sizeof(T)));
+            T* mapped_mem = static_cast<T*>(detail::map_shared(memfd.get(), MappedSize));
             if (mapped_mem == MAP_FAILED)
                 return false;
 
 #ifdef MADV_HUGEPAGE
-            (void) madvise(mapped_mem, sizeof(T), MADV_HUGEPAGE);
+            (void) madvise(mapped_mem, MappedSize, MADV_HUGEPAGE);
 #endif
 
-            if (creator)
-            {
 #if defined(__linux__)
-                // Collapse before writing, to avoid faulting in and then copying every small page.
-                // Empty memory cannot be collapsed, so touch each huge page first.
-                for (usize i = 0; i < sizeof(T); i += 2 * 1024 * 1024)
-                    reinterpret_cast<char*>(mapped_mem)[i] = 0;
-
-                (void) madvise(mapped_mem, sizeof(T), MADV_COLLAPSE);
+            // The creator collapses before writing, to avoid faulting in and then copying every small
+            // page. The memory lives as long as any process uses it, so those that come later ask
+            // again for the huge pages that could not be had before.
+            detail::collapse_to_huge_pages(reinterpret_cast<char*>(mapped_mem), MappedSize,
+                                           creator);
 #endif
 
-                // Creator is responsible for initialization
-                if (!init(mapped_mem))
-                {
-                    munmap(mapped_mem, sizeof(T));
-                    return false;
-                }
+            // Creator is responsible for initialization
+            if (creator && !init(mapped_mem))
+            {
+                munmap(mapped_mem, MappedSize);
+                return false;
             }
 
             mapped_ptr_ = data_ptr_ = mapped_mem;

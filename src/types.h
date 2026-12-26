@@ -310,10 +310,11 @@ struct DirtyPiece {
 
 // Keep track of what threats change on the board (used by NNUE)
 struct DirtyThreat {
-    static constexpr int PcSqOffset         = 0;
-    static constexpr int ThreatenedSqOffset = 8;
+    // Squares and pieces are read together as positions in two tables, see FullThreats
+    static constexpr int ThreatenedSqOffset = 0;
+    static constexpr int PcSqOffset         = 6;
+    static constexpr int PcOffset           = 12;
     static constexpr int ThreatenedPcOffset = 16;
-    static constexpr int PcOffset           = 20;
 
     DirtyThreat() { /* don't initialize data */ }
     DirtyThreat(u32 raw) :
@@ -324,8 +325,8 @@ struct DirtyThreat {
 
     Piece  pc() const { return static_cast<Piece>(data >> PcOffset & 0xf); }
     Piece  threatened_pc() const { return static_cast<Piece>(data >> ThreatenedPcOffset & 0xf); }
-    Square threatened_sq() const { return static_cast<Square>(data >> ThreatenedSqOffset & 0xff); }
-    Square pc_sq() const { return static_cast<Square>(data >> PcSqOffset & 0xff); }
+    Square threatened_sq() const { return static_cast<Square>(data >> ThreatenedSqOffset & 0x3f); }
+    Square pc_sq() const { return static_cast<Square>(data >> PcSqOffset & 0x3f); }
     bool   add() const { return data >> 31; }
     u32    raw() const { return data; }
 
@@ -337,14 +338,26 @@ struct DirtyThreat {
 // Moving a piece also can reveal at most 8 discovered attacks.
 // This implies that a non-castling move can change at most (8 + 16) * 3 + 8 = 80 features.
 // By similar logic, a castling move can change at most (5 + 1 + 3 + 9) * 2 = 36 features.
-// Thus, 80 should work as an upper bound. Finally, 16 entries are added to accommodate
-// unmasked vector stores near the end of the list.
+// Thus, 80 should work as an upper bound, and 96 leaves some room.
 
 using DirtyThreatList = ValueList<DirtyThreat, 96>;
 
+    #ifdef USE_AVX512ICL
+// First all threats that are gone, then the new ones. Usually written and read back as whole
+// vectors: a vector that is put together from several stores cannot be loaded before all of them
+// have left the store queue.
+struct alignas(64) DirtyThreats {
+    static constexpr int MaxSize = 128;
+
+    std::array<u8, MaxSize> from, to;  // squares of the attacker and of its victim
+    std::array<u8, MaxSize> pieces;    // attacker << 4 | victim
+    int                     removed = 0, count = 0;
+};
+    #else
 struct DirtyThreats {
     DirtyThreatList list;
 };
+    #endif
 
 struct DirtyPawnPairs {
     Bitboard before[COLOR_NB];
@@ -352,9 +365,17 @@ struct DirtyPawnPairs {
 };
 
 struct Dirties {
+    Key            key;  // of the position after the move
     DirtyPiece     dirtyPiece;
-    DirtyThreats   dirtyThreats;
     DirtyPawnPairs dirtyPawnPairs;
+
+    // With AVX512ICL do_move() only stores the board before the move, and the list of
+    // threats is made from it when an accumulator update asks for it for the first time.
+    // About four moves out of ten are taken back before that happens.
+    bool                         threatsPending = false;
+    std::array<Piece, SQUARE_NB> boardBefore;
+
+    DirtyThreats dirtyThreats;
 };
 
     #define ENABLE_INCR_OPERATORS_ON(T) \
@@ -423,11 +444,11 @@ constexpr Direction pawn_push(Color c) { return c == WHITE ? NORTH : SOUTH; }
 constexpr Key make_key(u64 seed) { return seed * 6364136223846793005ULL + 1442695040888963407ULL; }
 
 
-enum MoveType : u16 {
+enum MoveType : u8 {
     NORMAL,
-    PROMOTION  = 1 << 14,
-    EN_PASSANT = 2 << 14,
-    CASTLING   = 3 << 14
+    PROMOTION,
+    EN_PASSANT,
+    CASTLING
 };
 
 // A move needs 16 bits to be stored
@@ -453,7 +474,7 @@ class Move {
 
     template<MoveType T>
     static constexpr Move make(Square from, Square to, PieceType pt = KNIGHT) {
-        return Move(T + ((pt - KNIGHT) << 12) + (from << 6) + to);
+        return Move((T << 14) + ((pt - KNIGHT) << 12) + (from << 6) + to);
     }
 
     constexpr Square from_sq() const {
@@ -466,7 +487,8 @@ class Move {
         return Square(data & 0x3F);
     }
 
-    constexpr MoveType type_of() const { return MoveType(data & (3 << 14)); }
+    // A small number: constants of 16 bits in an instruction stop the decoders of Intel CPUs
+    constexpr MoveType type_of() const { return MoveType(data >> 14); }
 
     constexpr PieceType promotion_type() const { return PieceType(((data >> 12) & 3) + KNIGHT); }
 

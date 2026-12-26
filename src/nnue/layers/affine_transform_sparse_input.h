@@ -92,6 +92,14 @@ class AffineTransformSparseInput {
         return get_weight_index_scrambled(i);
     }
 
+    // Tells in which order the weights lie in memory
+    static usize get_layout_hash() {
+        usize h = 0;
+        for (IndexType i = 0; i < OutputDimensions * PaddedInputDimensions; ++i)
+            hash_combine(h, get_weight_index(i));
+        return h;
+    }
+
     // Read network parameters
     bool read_parameters(std::istream& stream) {
         read_little_endian<BiasType>(stream, biases, OutputDimensions);
@@ -113,10 +121,86 @@ class AffineTransformSparseInput {
         return h;
     }
 
+#if defined(USE_SUMS_OF_FOUR)
+    // Without a dot product instruction, widening the sums of two products from 16 to 32 bits costs
+    // as many multiplications as the products themselves, and many CPUs have a single unit for
+    // them. Here four blocks are summed up in 16 bits first. Nothing can overflow, whatever the
+    // weights are, as long as the inputs of every 16-bit lane add up to less than 255 (or 256). The
+    // sums are kept with saturation, and if one has reached 255, the result is not used.
+    sf_always_inline bool propagate_by_fours(const InputType*       input,
+                                             OutputType*            output,
+                                             const NNZInfo<InDims>& nnzInfo) const {
+        constexpr IndexType NumRegs = OutputDimensions / 8;
+
+        const __m256i ones = _mm256_set1_epi16(1);
+        const __m256i swap =
+          _mm256_set1_epi64x(0x0607040502030001);  // the two bytes of every 16-bit lane
+
+        const i8*   weights_cp = weights;
+        const auto* bias       = reinterpret_cast<const __m256i*>(biases);
+
+    #if defined(__GNUC__)
+        // GCC would add the offset of the weights in the layer to every address
+        asm("" : "+r"(weights_cp));
+    #endif
+
+        __m256i largest = _mm256_setzero_si256();
+        __m256i acc[NumRegs];
+        UNROLLED_FOR (IndexType k = 0; k < NumRegs; ++k)
+            acc[k] = bias[k];
+
+        ROLLED_FOR (const u8* group = nnzInfo.blocks; group < nnzInfo.blocksEnd; group += 4)
+        {
+            const __m256i* col[4];
+            __m256i        in[4];
+            UNROLLED_FOR (IndexType j = 0; j < 4; ++j)
+            {
+                const usize i = group[j];
+                in[j]         = _mm256_set1_epi32(load_as<i32>(input + i * ChunkSize));
+    #if defined(__GNUC__)
+                // First the input, then the index can be turned into the address of the weights
+                // where it is
+                asm("" : "+x"(in[j]));
+    #endif
+                col[j] =
+                  reinterpret_cast<const __m256i*>(&weights_cp[i * OutputDimensions * ChunkSize]);
+            }
+    #if defined(__GNUC__)
+            // GCC would fold the offsets of the registers into the indices, more adds for each
+            asm("" : "+r"(col[0]), "+r"(col[1]), "+r"(col[2]), "+r"(col[3]));
+    #endif
+
+            __m256i inputs =
+              _mm256_adds_epu8(_mm256_adds_epu8(in[0], in[1]), _mm256_adds_epu8(in[2], in[3]));
+            inputs  = _mm256_adds_epu8(inputs, _mm256_shuffle_epi8(inputs, swap));
+            largest = _mm256_max_epu8(largest, inputs);
+
+            UNROLLED_FOR (IndexType k = 0; k < NumRegs; ++k)
+            {
+                __m256i sum = _mm256_maddubs_epi16(in[0], col[0][k]);
+                UNROLLED_FOR (IndexType j = 1; j < 4; ++j)
+                    sum = _mm256_add_epi16(sum, _mm256_maddubs_epi16(in[j], col[j][k]));
+                acc[k] = _mm256_add_epi32(acc[k], _mm256_madd_epi16(sum, ones));
+            }
+        }
+
+        auto* out = reinterpret_cast<__m256i*>(output);
+        UNROLLED_FOR (IndexType k = 0; k < NumRegs; ++k)
+            out[k] = acc[k];
+
+        return !_mm256_movemask_epi8(_mm256_cmpeq_epi8(largest, _mm256_set1_epi8(-1)));
+    }
+#endif
+
     // Forward propagation
     void propagate(const InputType*                        input,
                    OutputType*                             output,
                    [[maybe_unused]] const NNZInfo<InDims>& nnzInfo) const {
+
+#if defined(USE_SUMS_OF_FOUR)
+        if (propagate_by_fours(input, output, nnzInfo))
+            return;
+#endif
 
 #if (defined(USE_SSSE3) || defined(USE_LSX) || defined(USE_LASX) || (USE_NEON >= 8))
     #if defined(USE_AVX512)
@@ -139,8 +223,9 @@ class AffineTransformSparseInput {
     #elif defined(USE_NEON_DOTPROD)
         using invec_t  = int8x16_t;
         using outvec_t = int32x4_t;
-        #define vec_set_32(a) vreinterpretq_s8_u32(vdupq_n_u32(a))
-        #define vec_add_dpbusd_32 SIMD::dotprod_m128_add_dpbusd_epi32
+        #define vec_add_32 vaddq_s32
+        #define vec_set_32 vdupq_n_s32
+        #define vec_add_dpbusd_32 SIMD::dotprod_m128_add_element_epi32
     #elif defined(USE_NEON)
         using invec_t  = int8x16_t;
         using outvec_t = int32x4_t;
@@ -163,6 +248,8 @@ class AffineTransformSparseInput {
         #define vec_load_32(a) __lasx_xvldrepl_w(reinterpret_cast<const void*>(a), 0)
     #elif defined(USE_LSX)
         #define vec_load_32(a) __lsx_vldrepl_w(reinterpret_cast<const void*>(a), 0)
+    #elif defined(USE_NEON_DOTPROD)
+        #define vec_load_32(a) SIMD::dotprod_m128_load_32(a)
     #else
         #define vec_load_32(a) vec_set_32(load_as<i32>(a))
     #endif
@@ -171,11 +258,12 @@ class AffineTransformSparseInput {
         // If we're using high-latency dot product instructions, split the accumulators
         // into separate dependency chains and merge at the end
         constexpr IndexType NumRegs =
-    #if (defined(USE_VNNI) && defined(USE_AVX512)) || defined(USE_NEON_DOTPROD)
-          // Most NEON impls have late forwarding of the vdotq accumulation,
-          // making the split unnecessary, but Apple silicon does not.
+    #if defined(USE_VNNI) && defined(USE_AVX512)
           3 * NumAccums;
-    #elif defined(USE_AVXVNNI)
+    #elif defined(USE_AVXVNNI) || defined(USE_NEON_DOTPROD)
+          // Most NEON impls have late forwarding of the vdotq accumulation, making the split
+          // unnecessary, but Apple silicon does not. For three sets of accumulators there are
+          // not enough registers.
           2 * NumAccums;
     #else
           // We don't split on AVX2/SSSE3 because the dependency chain is the
@@ -188,12 +276,9 @@ class AffineTransformSparseInput {
         UNROLLED_FOR (IndexType k = 0; k < NumAccums; ++k)
             acc[k] = biasvec[k];
 
-    #if defined(USE_AVXVNNI)
+    #if defined(USE_AVXVNNI) || defined(USE_NEON_DOTPROD)
         UNROLLED_FOR (IndexType k = NumAccums; k < NumRegs; ++k)
             acc[k] = vec_set_32(0);
-    #elif defined(USE_NEON_DOTPROD)
-        UNROLLED_FOR (IndexType k = NumAccums; k < NumRegs; ++k)
-            acc[k] = vdupq_n_s32(0);
     #endif
 
         // convince GCC to not do weird pointer arithmetic in the following loops
@@ -232,9 +317,10 @@ class AffineTransformSparseInput {
             acc[k] = vec_add_32(vec_add_32(acc[k], acc[k + NumAccums]), acc[k + 2 * NumAccums]);
         #endif
 
-        while (start < end)
+        // GCC up to 13 unrolls this loop like the inner one, unless the step stands in its head
+        ROLLED_FOR (; start < end; ++start)
         {
-            const isize   i  = *start++;
+            const isize   i  = *start;
             const invec_t in = vec_load_32(input + i * sizeof(i32));
             const auto    col =
               reinterpret_cast<const invec_t*>(&weights_cp[i * OutputDimensions * ChunkSize]);
@@ -270,79 +356,34 @@ class AffineTransformSparseInput {
             asm("" : "+r"(base_addr), "+r"(weights_base));  // opt barrier
         #endif
 
-        #if defined(USE_AVXVNNI)
+        #if defined(USE_AVXVNNI) || defined(USE_NEON_DOTPROD)
+            // The first column is added before the question whether there is a second one. GCC 13
+            // keeps two copies of the sums otherwise and moves them in every round.
             while (bits)
             {
                 const isize   i0   = pop_lsb(bits);
                 const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
-                const auto    col0 = reinterpret_cast<const invec_t*>(
+                auto          col0 = reinterpret_cast<const invec_t*>(
                   &weights_base[i0 * OutputDimensions * ChunkSize]);
+            #if defined(USE_NEON_DOTPROD) && defined(__GNUC__)
+                // One address for each column, not one for each of its vectors
+                asm("" : "+r"(col0));
+            #endif
+                UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
+                    vec_add_dpbusd_32(acc[l], in0, col0[l]);
 
                 if (!bits)
-                {
-                    for (IndexType l = 0; l < NumAccums; ++l)
-                        vec_add_dpbusd_32(acc[l], in0, col0[l]);
                     break;
-                }
 
                 const isize   i1   = pop_lsb(bits);
                 const invec_t in1  = vec_load_32(base_addr + i1 * sizeof(i32));
-                const auto    col1 = reinterpret_cast<const invec_t*>(
+                auto          col1 = reinterpret_cast<const invec_t*>(
                   &weights_base[i1 * OutputDimensions * ChunkSize]);
-
+            #if defined(USE_NEON_DOTPROD) && defined(__GNUC__)
+                asm("" : "+r"(col1));
+            #endif
                 UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
-                {
-                    vec_add_dpbusd_32(acc[l], in0, col0[l]);
                     vec_add_dpbusd_32(acc[l + NumAccums], in1, col1[l]);
-                }
-            }
-        #elif defined(USE_NEON_DOTPROD)
-            while (bits)
-            {
-                const isize i0 = pop_lsb(bits);
-                if (!bits)
-                {
-                    const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
-                    const auto    col0 = reinterpret_cast<const invec_t*>(
-                      &weights_base[i0 * OutputDimensions * ChunkSize]);
-                    UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
-                        vec_add_dpbusd_32(acc[l], in0, col0[l]);
-                    break;
-                }
-
-                const isize i1 = pop_lsb(bits);
-                if (!bits)
-                {
-                    const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
-                    const invec_t in1  = vec_load_32(base_addr + i1 * sizeof(i32));
-                    const auto    col0 = reinterpret_cast<const invec_t*>(
-                      &weights_base[i0 * OutputDimensions * ChunkSize]);
-                    const auto col1 = reinterpret_cast<const invec_t*>(
-                      &weights_base[i1 * OutputDimensions * ChunkSize]);
-                    UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
-                    {
-                        vec_add_dpbusd_32(acc[l], in0, col0[l]);
-                        vec_add_dpbusd_32(acc[l + NumAccums], in1, col1[l]);
-                    }
-                    break;
-                }
-
-                const isize   i2   = pop_lsb(bits);
-                const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
-                const invec_t in1  = vec_load_32(base_addr + i1 * sizeof(i32));
-                const invec_t in2  = vec_load_32(base_addr + i2 * sizeof(i32));
-                const auto    col0 = reinterpret_cast<const invec_t*>(
-                  &weights_base[i0 * OutputDimensions * ChunkSize]);
-                const auto col1 = reinterpret_cast<const invec_t*>(
-                  &weights_base[i1 * OutputDimensions * ChunkSize]);
-                const auto col2 = reinterpret_cast<const invec_t*>(
-                  &weights_base[i2 * OutputDimensions * ChunkSize]);
-                UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
-                {
-                    vec_add_dpbusd_32(acc[l], in0, col0[l]);
-                    vec_add_dpbusd_32(acc[l + NumAccums], in1, col1[l]);
-                    vec_add_dpbusd_32(acc[l + 2 * NumAccums], in2, col2[l]);
-                }
             }
         #else
             while (bits)
@@ -364,12 +405,9 @@ class AffineTransformSparseInput {
         #endif
         }
 
-        #if defined(USE_AVXVNNI)
+        #if defined(USE_AVXVNNI) || defined(USE_NEON_DOTPROD)
         UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
             acc[l] = vec_add_32(acc[l], acc[l + NumAccums]);
-        #elif defined(USE_NEON_DOTPROD)
-        UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
-            acc[l] = vaddq_s32(vaddq_s32(acc[l], acc[l + NumAccums]), acc[l + 2 * NumAccums]);
         #endif
     #endif
         outvec_t* outptr = reinterpret_cast<outvec_t*>(output);

@@ -19,8 +19,11 @@
 #ifndef NNZ_HELPER_H_INCLUDED
 #define NNZ_HELPER_H_INCLUDED
 
+#include <array>
 #include <utility>
 
+#include "../bitboard.h"
+#include "../memory.h"
 #include "nnue_common.h"
 #include "simd.h"
 
@@ -111,36 +114,102 @@ struct NNZInfo {
     // Each 8-bit chunk
     alignas(8) u8 bitset[(Dimensions + 31) / 32];
 
+    #if defined(USE_SUMS_OF_FOUR)
+    static_assert(Dimensions == 1024);
+
+    // The positions of the bits of a byte
+    alignas(64) static constexpr auto BitPositions = []() {
+        std::array<u64, 256> positions{};
+        for (usize bits = 0; bits < 256; ++bits)
+            for (usize bit = 0, n = 0; bit < 8; ++bit)
+                if (bits >> bit & 1)
+                    positions[bits] |= u64(bit) << (8 * n++);
+        return positions;
+    }();
+
+    // The indices of the nonzero blocks, one byte each. The last group of four is filled up with a
+    // block of zeros, and up to eight bytes behind the end of the list are overwritten.
+    u8  blocks[Dimensions / 4 + 8];
+    u8* blocksEnd;
+    #endif
+
     struct NNZCursor {
         u8* out;
 
+    #if defined(USE_SUMS_OF_FOUR)
+        NNZInfo& info;
+        u8*      list;
+        u64      base = 0;
+
+        // Always from the first output to the last
+        NNZCursor(NNZInfo& info_, bool) :
+            out(info_.bitset),
+            info(info_),
+            list(info_.blocks) {}
+
+        ~NNZCursor() {
+            // If there is no block of zeros, the last group is full
+            u64 empty = 0;
+            for (usize i = 0; i < sizeof(bitset); i += 8)
+                if (const u64 zeros = ~load_as<u64>(info.bitset + i))
+                {
+                    empty = 8 * i + u64(lsb(zeros));
+                    break;
+                }
+            const u64 fill = empty * 0x0101010101010101ULL;
+            std::memcpy(list, &fill, sizeof(fill));
+            info.blocksEnd = list;
+        }
+
+        void record2(SIMD::vec_t neurons1, SIMD::vec_t neurons2) {
+            using namespace SIMD;
+
+            for (const auto neurons : {neurons1, neurons2})
+            {
+                const unsigned bits      = vec_nnz(neurons);
+                const u64      positions = BitPositions[bits] + base;
+
+                *out++ = u8(bits);
+                std::memcpy(list, &positions, sizeof(positions));
+                list += popcount(bits);
+                base += 0x0808080808080808ULL;
+            }
+        }
+    #else
         NNZCursor(NNZInfo& info, bool perspective) {
             out = info.bitset + perspective * Dimensions / 64;
         }
 
-    #if (defined(USE_SSSE3) || defined(USE_LSX) || defined(USE_LASX) || (USE_NEON >= 8))
+        #if (USE_NEON >= 8)
+        // Eight vectors at a time: a chunk is zero if the largest of its bytes is
+        void record8(const SIMD::vec_t (&neurons)[8]) {
+            alignas(16) static constexpr u8 Bits[16] = {1, 2, 4, 8, 16, 32, 64, 128,
+                                                        1, 2, 4, 8, 16, 32, 64, 128};
+
+            const auto larger_ones = [&](int i) {
+                return vpmaxq_u8(vreinterpretq_u8_s16(neurons[i]),
+                                 vreinterpretq_u8_s16(neurons[i + 1]));
+            };
+            const auto bits_of = [&](int i) {
+                const uint8x16_t largest = vpmaxq_u8(larger_ones(i), larger_ones(i + 2));
+                return vandq_u8(vtstq_u8(largest, largest), vld1q_u8(Bits));
+            };
+
+            uint8x16_t bits = vpaddq_u8(bits_of(0), bits_of(4));
+            bits            = vpaddq_u8(bits, bits);
+            bits            = vpaddq_u8(bits, bits);
+            vst1q_lane_u32(reinterpret_cast<u32*>(out), vreinterpretq_u32_u8(bits), 0);
+            out += 4;
+        }
+        #elif (defined(USE_SSSE3) || defined(USE_LSX) || defined(USE_LASX))
         void record2(SIMD::vec_t neurons1, SIMD::vec_t neurons2) {
             using namespace SIMD;
 
-        #ifdef USE_NEON
-            alignas(16) static constexpr u16 Mask8[8] = {1, 16, 2, 32, 4, 64, 8, 128};
-
-            uint32x4_t n1 = vreinterpretq_u32_s16(neurons1);
-            uint32x4_t n2 = vreinterpretq_u32_s16(neurons2);
-
-            const uint32x4_t t1 = vtstq_u32(n1, n1);
-            const uint32x4_t t2 = vtstq_u32(n2, n2);
-
-            const uint16x8_t packed =
-              vtrn1q_u16(vreinterpretq_u16_u32(t1), vreinterpretq_u16_u32(t2));
-            const uint16x8_t bits = vandq_u16(packed, vld1q_u16(Mask8));
-
-            *out++ = vaddvq_u16(bits);
-        #elif defined(__wasm__)
+            #if defined(__wasm__)
             __m128i packed = _mm_packus_epi32(neurons1, neurons2);
             packed         = _mm_packs_epi16(packed, packed);
             *out++         = ~_mm_movemask_epi8(_mm_cmpeq_epi8(packed, _mm_setzero_si128()));
-        #else
+            #else
             auto m1 = vec_nnz(neurons1);
             auto m2 = vec_nnz(neurons2);
 
@@ -156,10 +225,11 @@ struct NNZInfo {
                 memcpy(out, &m2, bytes);
                 out += bytes;
             }
-        #endif
+            #endif
         }
-    #elif defined(VECTOR)
+        #elif defined(VECTOR)
         void record2(SIMD::vec_t, SIMD::vec_t) {}
+        #endif
     #endif
     };
 

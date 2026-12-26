@@ -281,6 +281,9 @@ ifeq ($(findstring -bmi2,$(ARCH)),-bmi2)
 	pext = yes
 endif
 
+# The CPUs with AVX-512 and without VNNI, Skylake servers and Skylake-X, get the 256-bit code: with
+# both threads of a core busy, a single 512-bit instruction among the multiplications lowers the clock
+# of the core by an eighth.
 ifeq ($(findstring -avx512,$(ARCH)),-avx512)
 	popcnt = yes
 	sse = yes
@@ -289,7 +292,6 @@ ifeq ($(findstring -avx512,$(ARCH)),-avx512)
 	sse41 = yes
 	avx2 = yes
 	pext = yes
-	avx512 = yes
 endif
 
 ifeq ($(findstring -vnni512,$(ARCH)),-vnni512)
@@ -727,6 +729,16 @@ ifeq ($(optimize),yes)
 			ifneq ($(arch),arm64)
 				CXXFLAGS += -mdynamic-no-pic
 			endif
+		endif
+	endif
+
+	# Most Linux toolchains build position independent executables by default, with calls to
+	# the C library through a table and landing pads for indirect jumps. Without that, lookup
+	# tables are indexed directly, like with -mdynamic-no-pic above. Android requires PIE.
+	ifeq ($(TARGET_KERNEL)-$(arch),Linux-x86_64)
+		ifeq ($(filter Android,$(OS))$(filter yes,$(target_windows)),)
+			CXXFLAGS += -fno-pie -fcf-protection=none -fno-plt
+			LDFLAGS += -no-pie
 		endif
 	endif
 
@@ -1201,7 +1213,7 @@ universalclean:
 # cannot unlink; rmdir unlinks it without following it. No-op elsewhere.
 	@find "$(TEMP_DIR)" -type l -exec rmdir {} + 2>/dev/null || true
 	@rm -rf "$(TEMP_DIR)"
-	@rm -f universal/network_dump.inc
+	@rm -f universal/network_dump.inc universal/network_dump[234].inc
 
 # evaluation network (nnue)
 net:
@@ -1405,7 +1417,7 @@ endif
 
 ifeq ($(UNIVERSAL_BUILD),false)
   ifneq ($(UNIVERSAL_SLICE),true)
-    network_file = $(if $(filter -DNNUE_EMBEDDING_OFF -DNNUE_EMBEDDING_OFF=%,$(CPPFLAGS) $(CXXFLAGS)),,$(shell sed -n 's/^$(pound)define EvalFileDefaultName "\(nn-[0-9a-f]*\.nnue\)".*/\1/p' evaluate.h))
+    network_file = $(if $(filter -DNNUE_EMBEDDING_OFF -DNNUE_EMBEDDING_OFF=%,$(CPPFLAGS) $(CXXFLAGS)),,$(shell sed -n 's/^$(pound)define EvalFileDefaultName[234]\{0,1\} "\(nn-[0-9a-f]*\.nnue\)".*/\1/p' evaluate.h))
 network.o nnue/network.o: $$(wildcard $$(network_file))
   endif
 endif
@@ -1473,7 +1485,7 @@ UNIVERSAL_FINAL_FLAGS := -fno-exceptions -Os \
 ifeq ($(TARGET_KERNEL),Darwin)
   UNIVERSAL_FINAL_FLAGS += $(mac_target_flags)
 else ifeq ($(TARGET_KERNEL),Linux)
-  UNIVERSAL_FINAL_FLAGS += -static-libstdc++ -static-libgcc
+  UNIVERSAL_FINAL_FLAGS += -static-libstdc++ -static-libgcc $(filter -no-pie,$(LDFLAGS))
   ifeq ($(COMP),ndk)
     UNIVERSAL_FINAL_FLAGS += -static
   else

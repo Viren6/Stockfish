@@ -542,8 +542,8 @@ WinRateParams win_rate_params(const Position& pos) {
     double m = std::clamp(material, 17, 78) / 58.0;
 
     // Return a = p_a(material) and b = p_b(material), see github.com/official-stockfish/WDL_model
-    constexpr double as[] = {-142.72052667, 372.35176398, -340.71073572, 415.23490212};
-    constexpr double bs[] = {5.93832785, 15.61267078, -30.57816876, 69.63866711};
+    constexpr double as[] = {-123.96608751, 347.17901715, -306.46937436, 359.30770421};
+    constexpr double bs[] = {-29.67530490, 100.49253972, -108.44433028, 81.64704125};
 
     double a = ((as[0] * m + as[1]) * m + as[2]) * m + as[3];
     double b = ((bs[0] * m + bs[1]) * m + bs[2]) * m + bs[3];
@@ -552,7 +552,7 @@ WinRateParams win_rate_params(const Position& pos) {
 }
 
 // The win rate model is 1 / (1 + exp((a - eval) / b)), where a = p_a(material) and b = p_b(material).
-// It fits the LTC fishtest statistics rather accurately.
+// It is fitted to LTC and VVLTC games, each with half of the weight.
 int win_rate_model(Value v, const Position& pos) {
 
     auto [a, b] = win_rate_params(pos);

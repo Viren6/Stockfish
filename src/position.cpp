@@ -56,7 +56,7 @@ namespace Zobrist {
 constexpr Key side = 1ULL;
 
 // No combination of ep and castling key components may cancel, so that a
-// matching piecePlacement and Zobrist key guarantee a unique position.
+// matching placement of the pieces and Zobrist key guarantee a unique position.
 static_assert(
   [] {
       for (int a = 0; a < CASTLING_RIGHT_NB; ++a)
@@ -73,7 +73,7 @@ static_assert(
                   }
       return true;
   }(),
-  "Zobrist ep/castling keys must not cancel: matching piecePlacement "
+  "Zobrist ep/castling keys must not cancel: matching placement "
   "and key guarantee a unique position");
 
 // the least significant bit is reserved for the side to move
@@ -98,28 +98,6 @@ constexpr std::string_view PieceToChar(" PNBRQK  pnbrqk");
 
 static constexpr Piece Pieces[] = {W_PAWN, W_KNIGHT, W_BISHOP, W_ROOK, W_QUEEN, W_KING,
                                    B_PAWN, B_KNIGHT, B_BISHOP, B_ROOK, B_QUEEN, B_KING};
-
-// Pack pieces into nibbles: lower half of the board to even nibbles, upper half to odd nibbles
-inline std::array<u8, 32> pack_pieces(const std::array<Piece, SQUARE_NB>& arr) {
-    std::array<u8, 32> p;
-    for (int k = 0; k < 32; k += 8)
-    {
-        u64 a, b;
-        memcpy(&a, &arr[k], 8);
-        memcpy(&b, &arr[k + 32], 8);
-        a |= b << 4;
-        memcpy(&p[k], &a, 8);
-    }
-    return p;
-}
-
-inline void swap_nibble(std::array<u8, 32>& p, Square s1, Square s2) {
-    int i1 = int(s1) & 31, sh1 = (int(s1) & 0x20) >> 3;
-    int i2 = int(s2) & 31, sh2 = (int(s2) & 0x20) >> 3;
-    int swap = ((p[i1] >> sh1) ^ (p[i2] >> sh2)) & 0xF;
-    p[i1] ^= swap << sh1;
-    p[i2] ^= swap << sh2;
-}
 
 }  // namespace
 
@@ -557,9 +535,10 @@ void Position::set_castling_right(Color c, Square rfrom) {
 }
 
 
-// Sets pinners and where stm can give check. Squares threatened by ~stm are
+// Sets blockers, pinners and where stm can give check. Called by ensure_check_info()
+// when a position needs them for the first time. Squares threatened by ~stm are
 // computed lazily by compute_threats().
-void Position::set_extra_bitboards() const {
+void Position::compute_check_info() const {
 
     update_slider_blockers(WHITE);
     update_slider_blockers(BLACK);
@@ -573,8 +552,6 @@ void Position::set_extra_bitboards() const {
     st->checkSquares[ROOK]   = rookAttacks;
     st->checkSquares[QUEEN]  = st->checkSquares[BISHOP] | st->checkSquares[ROOK];
     st->checkSquares[KING]   = 0;
-
-    st->threats[ALL_PIECES] = 0;
 }
 
 
@@ -612,7 +589,7 @@ void Position::set_state() const {
     st->nonPawnMaterial[WHITE] = st->nonPawnMaterial[BLACK] = VALUE_ZERO;
     st->checkersBB = attackers_to(square<KING>(sideToMove)) & pieces(~sideToMove);
 
-    set_extra_bitboards();
+    clear_extra_bitboards();
 
     for (Bitboard b = pieces(); b;)
     {
@@ -643,7 +620,35 @@ void Position::set_state() const {
     st->key ^= Zobrist::castling[st->castlingRights];
     st->materialKey = compute_material_key();
 
-    st->piecePlacement = pack_pieces(board);
+    st->move = Move::none();
+    set_material_info();
+}
+
+// Computes what the network needs to know about the material on the board
+void Position::set_material_info() const {
+
+    const int  band   = unsigned(count<ALL_PIECES>() - 1) / 4;
+    const bool wQueen = pieces(WHITE, QUEEN), bQueen = pieces(BLACK, QUEEN);
+
+    // Pawn layout: 0 if pawns stand on both board halves, 1 if on one half only, 2 if there are no pawns
+    constexpr Bitboard QueenSide = FileABB | FileBBB | FileCBB | FileDBB;
+    const Bitboard     pawns     = pieces(PAWN);
+    const int          layout    = !(pawns & QueenSide) + !(pawns & ~QueenSide);
+
+    // Drop one officer per side. Any remaining bit means that side has at least two.
+    const Bitboard officers      = pieces() ^ pieces(PAWN, KING);
+    const Bitboard whiteOfficers = officers & pieces(WHITE);
+    const Bitboard blackOfficers = officers & pieces(BLACK);
+    const bool many = (whiteOfficers & (whiteOfficers - 1)) | (blackOfficers & (blackOfficers - 1));
+
+    const int stack     = (band * 12 + layout) * 2 + many;
+    st->netStack[WHITE] = u8(stack + 6 * (2 * wQueen + bQueen));
+    st->netStack[BLACK] = u8(stack + 6 * (2 * bQueen + wQueen));
+
+    // See PSQFeatureSet::block()
+    const bool heavy    = pieces(ROOK, QUEEN);
+    st->netBlock[WHITE] = bQueen ? 2 : heavy;
+    st->netBlock[BLACK] = wQueen ? 2 : heavy;
 }
 
 Key Position::compute_material_key() const {
@@ -777,6 +782,8 @@ bool Position::legal(Move m) const {
     Square to   = m.to_sq();
     Piece  pc   = moved_piece(m);
 
+    ensure_check_info();
+
     // Use a slower but simpler function for uncommon cases
     if (m.type_of() != NORMAL)
         return MoveList<ALL>(*this).contains(m);
@@ -837,11 +844,8 @@ bool Position::legal(Move m) const {
 }
 
 
-// Tests whether a legal move gives a check
-bool Position::gives_check(Move m) const {
-
-    assert(m.is_ok());
-    assert(color_of(moved_piece(m)) == sideToMove);
+// The other half of gives_check(): moves of blockers, castling, promotions and en passant
+bool Position::gives_special_check(Move m) const {
 
     Square from = m.from_sq();
     Square to   = m.to_sq();
@@ -888,7 +892,11 @@ bool Position::gives_check(Move m) const {
 // to a StateInfo object. The move is assumed to be legal.
 // If a pointer to the shared histories is passed, their entries for the
 // new position will be prefetched.
-void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHistories* history) {
+void Position::do_move(Move                   m,
+                       bool                   givesCheck,
+                       Dirties&               dirties,
+                       const SharedHistories* moveHistories,
+                       const SharedHistories* corrections) {
 
     assert(m.is_ok());
 
@@ -900,7 +908,8 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     // ones which are going to be recalculated from scratch anyway
     std::memcpy(st, previousSt, offsetof(StateInfo, key));
 
-    Key k = previousSt->key ^ Zobrist::side;
+    Key k        = previousSt->key ^ Zobrist::side;
+    Key minorKey = previousSt->minorPieceKey;
 
     // Increment ply counters. In particular, rule50 will be reset to zero later on
     // in case of a capture or a pawn move.
@@ -909,8 +918,16 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     st->repWindow = std::min(st->repWindow + 1, MAX_HIST - 1);
 
     auto& dpps = dirties.dirtyPawnPairs;
-    auto& dts  = dirties.dirtyThreats;
     auto& dp   = dirties.dirtyPiece;
+
+#ifdef USE_AVX512ICL
+    // Only prepares the list of dirty threats, see ensure_dirty_threats()
+    dirties.boardBefore     = board;
+    dirties.threatsPending  = true;
+    DirtyThreats* const dts = nullptr;
+#else
+    DirtyThreats* const dts = &dirties.dirtyThreats;
+#endif
 
     dpps.before[WHITE] = pieces(WHITE, PAWN);
     dpps.before[BLACK] = pieces(BLACK, PAWN);
@@ -937,7 +954,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
         assert(captured == make_piece(us, ROOK));
 
         Square rfrom, rto;
-        do_castling<true>(us, from, to, rfrom, rto, &dts, &dp);
+        do_castling<true>(us, from, to, rfrom, rto, dts, &dp);
 
         k ^= Zobrist::psq[captured][rfrom] ^ Zobrist::psq[captured][rto];
         st->nonPawnKey[us] ^= Zobrist::psq[captured][rfrom] ^ Zobrist::psq[captured][rto];
@@ -962,7 +979,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
                 assert(piece_on(capsq) == make_piece(them, PAWN));
 
                 // Update board and piece lists in ep case, normal captures are updated later
-                remove_piece(capsq, &dts);
+                remove_piece(capsq, dts);
             }
 
             st->pawnKey ^= Zobrist::psq[captured][capsq];
@@ -973,7 +990,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
             st->nonPawnKey[them] ^= Zobrist::psq[captured][capsq];
 
             if (type_of(captured) <= BISHOP)
-                st->minorPieceKey ^= Zobrist::psq[captured][capsq];
+                minorKey ^= Zobrist::psq[captured][capsq];
         }
 
         dp.remove_pc = captured;
@@ -1000,10 +1017,17 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
         st->epSquare = SQ_NONE;
     }
 
-    // Update castling rights.
-    k ^= Zobrist::castling[st->castlingRights];
-    st->castlingRights &= ~(castlingRightsMask[from] | castlingRightsMask[to]);
-    k ^= Zobrist::castling[st->castlingRights];
+    // Update castling rights. Most positions have none left to lose.
+    if (st->castlingRights)
+    {
+        const int lost = st->castlingRights & (castlingRightsMask[from] | castlingRightsMask[to]);
+        if (lost)
+        {
+            k ^= Zobrist::castling[st->castlingRights];
+            st->castlingRights ^= lost;
+            k ^= Zobrist::castling[st->castlingRights];
+        }
+    }
 
     // If the moving piece is a pawn do some special extra work
     if (type_of(pc) == PAWN)
@@ -1053,7 +1077,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
             st->nonPawnKey[us] ^= Zobrist::psq[promotion][to];
 
             if (pt <= BISHOP)
-                st->minorPieceKey ^= Zobrist::psq[promotion][to];
+                minorKey ^= Zobrist::psq[promotion][to];
 
             // Update material
             st->nonPawnMaterial[us] += PieceValue[promotion];
@@ -1072,41 +1096,75 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
         st->nonPawnKey[us] ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
 
         if (type_of(pc) <= BISHOP)
-            st->minorPieceKey ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
+            minorKey ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
     }
 
-    // Update the key with the final value
-    st->key = k;
+    // Update the keys with the final value
+    st->key = dirties.key = k;
+    st->minorPieceKey     = minorKey;
 
     // Switch side before prefetching to get correct history entries
     sideToMove = ~sideToMove;
 
-    if (history)
+    if (moveHistories)
     {
-        prefetch(&history->pawn_entry(*this)[pc][to]);
-        prefetch(&history->pawn_correction_entry(*this));
-        prefetch(&history->minor_piece_correction_entry(*this));
-        prefetch(&history->nonpawn_correction_entry<WHITE>(*this));
-        prefetch(&history->nonpawn_correction_entry<BLACK>(*this));
+        prefetch(&moveHistories->pawn_entry(*this)[pc][to]);
+
+        // An entry of ten bytes may lie across two cache lines, so that not its beginning
+        // is asked for, but the field that will be read.
+        prefetch(&corrections->pawn_correction_entry(*this).pawn[1]);
+        prefetch(&corrections->minor_piece_correction_entry(*this).minor);
+        prefetch(&corrections->nonpawn_correction_entry<WHITE>(*this).nonPawnWhite);
+        prefetch(&corrections->nonpawn_correction_entry<BLACK>(*this).nonPawnBlack);
     }
 
     // Move the piece. The tricky Chess960 castling is handled earlier
-    if (m.type_of() != CASTLING)
+#ifdef USE_AVX512ICL
+    if (m.type_of() == NORMAL)
+    {
+        const Bitboard fromTo = from | to;
+
+        byTypeBB[ALL_PIECES] ^= fromTo;
+        byTypeBB[type_of(pc)] ^= fromTo;
+        byColorBB[us] ^= fromTo;
+
+        if (captured)
+        {
+            byTypeBB[ALL_PIECES] ^= to;
+            byTypeBB[type_of(captured)] ^= to;
+            byColorBB[them] ^= to;
+            pieceCount[captured]--;
+            pieceCount[make_piece(them, ALL_PIECES)]--;
+            set_material_info();
+        }
+
+        // One wide store, because the board is read back as a whole right away
+        __m512i b = _mm512_loadu_si512(board.data());
+        b         = _mm512_mask_blend_epi8(square_bb(from), b, _mm512_set1_epi8(NO_PIECE));
+        b         = _mm512_mask_blend_epi8(square_bb(to), b, _mm512_set1_epi8(pc));
+        _mm512_storeu_si512(board.data(), b);
+    }
+    else
+#endif
+      if (m.type_of() != CASTLING)
     {
         const Piece toPc = m.type_of() == PROMOTION ? make_piece(us, m.promotion_type()) : pc;
 
         if (captured && m.type_of() != EN_PASSANT)
         {
-            remove_piece(from, &dts);
-            swap_piece(to, toPc, &dts);
+            remove_piece(from, dts);
+            swap_piece(to, toPc, dts);
         }
         else if (pc == toPc)
-            move_piece(from, to, &dts);
+            move_piece(from, to, dts);
         else
         {
-            remove_piece(from, &dts);
-            put_piece(toPc, to, &dts);
+            remove_piece(from, dts);
+            put_piece(toPc, to, dts);
         }
+
+        if (captured || m.type_of() == PROMOTION)
+            set_material_info();
     }
 
     // Set capture piece
@@ -1115,24 +1173,30 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     // Calculate checkers bitboard (if move gives check)
     st->checkersBB = givesCheck ? attackers_to(square<KING>(them)) & pieces(us) : 0;
 
-    // Update king attacks used for fast check detection
-    set_extra_bitboards();
+    // King attacks used for fast check detection are computed when needed
+    clear_extra_bitboards();
 
-    st->piecePlacement = pack_pieces(board);
+    st->move = m;
 
     // Calculate the repetition info. It is the ply distance from the previous
     // occurrence of the same position, negative in the 3-fold case, or zero
-    // if the position was not repeated.
-    st->repetition = 0;
-    for (int i = 4; i <= st->repWindow; i += 2)
-    {
-        StateInfo* stp = &stateInfos[(stateIdx - i) & (MAX_HIST - 1)];
-        if (stp->key == st->key && stp->piecePlacement == st->piecePlacement)
+    // if the position was not repeated. Our pieces have to stand as they did
+    // before one of our earlier moves, else there is no need to look back.
+    const u64 window   = st->repWindow ? ~u64(0) : 0;
+    const u64 left     = st->leftPlacements & window;
+    st->leftPlacements = left | (placement_bit(previousSt->nonPawnKey[us]) & window);
+    st->repetition     = 0;
+
+    if (left & placement_bit(st->nonPawnKey[us]))
+        for (int i = 4; i <= st->repWindow; i += 2)
         {
-            st->repetition = stp->repetition ? -i : i;
-            break;
+            StateInfo* stp = &stateInfos[(stateIdx - i) & (MAX_HIST - 1)];
+            if (stp->key == st->key && same_placement(i))
+            {
+                st->repetition = stp->repetition ? -i : i;
+                break;
+            }
         }
-    }
 
     assert(pos_is_ok());
 
@@ -1210,182 +1274,216 @@ void Position::undo_move(Move m) {
 
 #ifdef USE_AVX512ICL
 
-template<bool PutPiece, bool Incoming>
-void write_multiple_dirties(
-  __m512i squares, __m512i pieces, u64 br, Piece pc, Square s, DirtyThreats* dts) {
-    static_assert(sizeof(DirtyThreat) == 4);
+namespace {
 
-    const int dt_count = popcount(br);
-    assert(dt_count <= 16);
+// The threats that a move changes, from the surroundings of its two squares. In the lower half of
+// the vectors are those that are gone, in the upper half the new ones: on places 0-15 those of the
+// piece on its old square, on 32-47 on its new one, and on 16-31 those of a piece that is
+// captured there. Then the threats of sliders through the squares, one for each line: on 48-51
+// those that are opened by the piece leaving, on 16-19 those that end in front of its new square.
+struct ThreatVectors {
+    __m512i from, to, pieces;
+    u64     valid;
 
-    const DirtyThreat dt_template = Incoming ? DirtyThreat{NO_PIECE, pc, Square(0), s, PutPiece}
-                                             : DirtyThreat{pc, NO_PIECE, s, Square(0), PutPiece};
+    struct Places {
+        std::array<u8, 64> neighbour{}, middle{};
 
-    const __m512i template_v = _mm512_set1_epi32(dt_template.raw());
-    auto*         write      = dts->list.make_space(dt_count);
+        // Bytes 0-15 and 16-31: the surroundings of the old and of the new square, 32 and 33: these
+        // two squares, 63: nothing
+        constexpr explicit Places(bool capture) {
+            for (int i = 0; i < 64; ++i)
+            {
+                const bool contacts = i < 16 || (i >= 32 && i < 48) || (capture && i < 32);
+                const bool line     = !contacts && i % 16 < 4;
+                const int  around   = i < 16 || i >= 48 ? 0 : 16;
 
-    // Extract the list of squares and upconvert to 32 bits. There are never more than 16
-    // incoming threats so this is sufficient.
-    __m512i threat_squares = _mm512_maskz_compress_epi8(br, squares);
-    threat_squares         = _mm512_cvtepi8_epi32(_mm512_castsi512_si128(threat_squares));
-
-    __m512i threat_pieces = _mm512_maskz_compress_epi8(br, pieces);
-    threat_pieces         = _mm512_cvtepi8_epi32(_mm512_castsi512_si128(threat_pieces));
-
-    // Shift the piece and square into place
-    threat_squares = _mm512_slli_epi32(threat_squares, Incoming ? DirtyThreat::PcSqOffset
-                                                                : DirtyThreat::ThreatenedSqOffset);
-    threat_pieces  = _mm512_slli_epi32(threat_pieces, Incoming ? DirtyThreat::PcOffset
-                                                               : DirtyThreat::ThreatenedPcOffset);
-
-    const __m512i dirties =
-      _mm512_ternarylogic_epi32(template_v, threat_squares, threat_pieces, 254 /* A | B | C */);
-    _mm512_storeu_si512(write, dirties);
-}
-
-template<bool PutPiece>
-void write_slider_dirties(
-  __m512i squares, __m512i pieces, u64 sliders, u64 victims, DirtyThreats* dts) {
-    static_assert(sizeof(DirtyThreat) == 4);
-
-    const int dt_count = popcount(victims);
-    assert(popcount(victims) == popcount(sliders) && dt_count <= 8);
-
-    const auto compress = [](u64 m, __m512i v) {
-        return _mm256_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_maskz_compress_epi8(m, v)));
+                neighbour[i] = u8(contacts ? around + i % 16
+                                  : line   ? around + 2 * (i % 16) + 9
+                                           : 63);
+                middle[i] = u8(contacts ? 32 + around / 16 : line ? around + 2 * (i % 16) + 1 : 63);
+            }
+        }
     };
-    const auto flip = [](__m512i v) { return _mm512_shuffle_i64x2(v, v, 0b01001110); };
 
-    auto* write = dts->list.make_space(dt_count);
+    // All places but those of the line on which the piece moves: what stands on both of its ends
+    // sees each other through the piece before and after the move. If a piece is captured, it is
+    // the end of this line.
+    static constexpr auto OtherLines = [] {
+        std::array<std::array<u64, 9>, 2> places{};
+        for (int line = 0; line < 8; ++line)
+        {
+            places[false][line] = ~(0x0001000000010000ULL << line % 4);
+            places[true][line] =
+              ~((0x0001000000000000ULL << line % 4) | (0x20000ULL << 2 * ((line + 4) % 8)));
+        }
+        places[false][8] = places[true][8] = ~0ULL;
+        return places;
+    }();
 
-    auto p1  = compress(sliders, pieces);
-    auto sq1 = compress(sliders, squares);
-    auto p2  = compress(victims, flip(pieces));
-    auto sq2 = compress(victims, flip(squares));
+    ThreatVectors(__m512i                       board,
+                  const Geometry::Surroundings& before,
+                  const Geometry::Surroundings& after,
+                  Square                        fromSq,
+                  Square                        toSq,
+                  Piece                         pc,
+                  Piece                         captured,
+                  u64                           places) {
+        using Geometry::Contacts;
 
-    p1  = _mm256_slli_epi32(p1, DirtyThreat::PcOffset);
-    sq1 = _mm256_slli_epi32(sq1, DirtyThreat::PcSqOffset);
-    p2  = _mm256_slli_epi32(p2, DirtyThreat::ThreatenedPcOffset);
-    sq2 = _mm256_slli_epi32(sq2, DirtyThreat::ThreatenedSqOffset);
+        static constexpr Places AllPlaces[2] = {Places(false), Places(true)};
 
-    auto dirties = _mm256_or_si256(_mm256_or_si256(p1, sq1), _mm256_or_si256(p2, sq2));
-    if constexpr (!PutPiece)
-        dirties = _mm256_or_si256(dirties, _mm256_set1_epi32(0x80000000));
-    _mm256_storeu_si256((__m256i*) write, dirties);
+        const auto load = [](const auto& a) {
+            return _mm_loadu_si128(reinterpret_cast<const __m128i*>(a.data()));
+        };
+        const auto join = [](__m128i a, __m128i b) {
+            return _mm256_inserti128_si256(_mm256_castsi128_si256(a), b, 1);
+        };
+        const auto rules = [&](auto member) {
+            const __m128i own = load(Contacts[pc].*member);
+            return _mm512_inserti64x4(
+              _mm512_castsi256_si512(join(own, load(Contacts[captured].*member))),
+              join(own, load(Contacts[NO_PIECE].*member)), 1);
+        };
+
+        const __m512i squares =
+          _mm512_inserti32x4(_mm512_zextsi256_si512(join(before.squares, after.squares)),
+                             _mm_cvtsi32_si128(int(fromSq) | int(toSq) << 8), 2);
+        const __m512i bits      = _mm512_zextsi256_si512(join(before.bits, after.bits));
+        const auto&   at        = AllPlaces[captured != NO_PIECE];
+        const __m512i neighbour = _mm512_loadu_si512(at.neighbour.data());
+        const __m512i middle    = _mm512_loadu_si512(at.middle.data());
+
+        const __m512i neighbourBits = _mm512_permutexvar_epi8(neighbour, bits);
+        const __m512i middleBits    = _mm512_permutexvar_epi8(middle, bits);
+        const __m512i any           = rules(&Geometry::ContactBits::any);
+        const __m512i outgoing      = rules(&Geometry::ContactBits::outgoing);
+
+        // On the places of the lines: whether the neighbour or the middle, which is the other end
+        // there, is a slider or a queen
+        const u64 neighbourAny    = _mm512_test_epi8_mask(neighbourBits, any);
+        const u64 neighbourQueen  = _mm512_test_epi8_mask(neighbourBits, outgoing);
+        const u64 middleAny       = _mm512_test_epi8_mask(middleBits, any);
+        const u64 middleQueen     = _mm512_test_epi8_mask(middleBits, outgoing);
+        const u64 neighbourExists = _mm512_test_epi8_mask(neighbourBits, neighbourBits);
+        const u64 middleExists    = _mm512_test_epi8_mask(middleBits, middleBits);
+        const u64 lines = captured != NO_PIECE ? 0x000F000000000000ULL : 0x000F0000000F0000ULL;
+
+        valid = ((neighbourAny & (middleExists | ~lines)) | (middleAny & neighbourExists)) & places;
+
+        // A queen is never the victim of another slider
+        const u64 attacks = (neighbourQueen & ~lines) | middleQueen | (middleAny & ~neighbourQueen);
+
+        const __m512i neighbourSquares = _mm512_permutexvar_epi8(neighbour, squares);
+        const __m512i middleSquares    = _mm512_permutexvar_epi8(middle, squares);
+        const __m512i neighbours       = _mm512_permutexvar_epi8(neighbourSquares, board);
+        const __m512i middles = _mm512_mask_set1_epi8(_mm512_permutexvar_epi8(middleSquares, board),
+                                                      0x0000FFFF00000000ULL, char(pc));
+
+        from = _mm512_maskz_compress_epi8(
+          valid, _mm512_mask_blend_epi8(attacks, neighbourSquares, middleSquares));
+        to = _mm512_maskz_compress_epi8(
+          valid, _mm512_mask_blend_epi8(attacks, middleSquares, neighbourSquares));
+        pieces = _mm512_maskz_compress_epi8(
+          valid, _mm512_or_si512(
+                   _mm512_slli_epi16(_mm512_mask_blend_epi8(attacks, neighbours, middles), 4),
+                   _mm512_mask_blend_epi8(attacks, middles, neighbours)));
+    }
+};
+
+__m512i with_piece(__m512i board, Square s, Piece pc) {
+    return _mm512_mask_blend_epi8(square_bb(s), board, _mm512_set1_epi8(pc));
 }
 
+// The general form for the rare kinds of moves, in the steps in which the move changes the board
+sf_never_inline void
+compute_dirty_threats_in_steps(const DirtyPiece& dp, __m512i board, DirtyThreats& dts) {
+    ValueList<std::array<u8, 3>, DirtyThreats::MaxSize> lists[2];
+
+    const auto step = [&](Piece pc, Piece captured, Square s, u64 places) {
+        const Geometry::Surroundings around(board, s);
+        const ThreatVectors          v(board, around, around, s, s, pc, captured, places);
+
+        alignas(64) std::array<u8, 64> from, to, pieces;
+        _mm512_store_si512(from.data(), v.from);
+        _mm512_store_si512(to.data(), v.to);
+        _mm512_store_si512(pieces.data(), v.pieces);
+        for (int i = 0; i < popcount(v.valid); ++i)
+            lists[i >= popcount(u32(v.valid))].push_back({from[i], to[i], pieces[i]});
+    };
+    const auto remove = [&](Piece pc, Square s) {
+        step(pc, NO_PIECE, s, 0xFFFF00000000FFFFULL);
+        board = with_piece(board, s, NO_PIECE);
+    };
+    const auto put = [&](Piece pc, Square s) {
+        step(pc, NO_PIECE, s, 0x0000FFFFFFFF0000ULL);
+        board = with_piece(board, s, pc);
+    };
+
+    const bool castling = dp.to != SQ_NONE && dp.add_sq != SQ_NONE;
+
+    remove(dp.pc, dp.from);
+
+    // A piece is captured and another one stands there at once
+    if (!castling && dp.remove_sq == (dp.to != SQ_NONE ? dp.to : dp.add_sq))
+        step(dp.to != SQ_NONE ? dp.pc : dp.add_pc, dp.remove_pc, dp.remove_sq,
+             0x0000FFFFFFFF0000ULL);
+    else
+    {
+        if (dp.remove_sq != SQ_NONE)  // En passant and castling
+            remove(dp.remove_pc, dp.remove_sq);
+        if (dp.to != SQ_NONE)
+            put(dp.pc, dp.to);
+        if (dp.add_sq != SQ_NONE)  // Castling and promotions
+            put(dp.add_pc, dp.add_sq);
+    }
+
+    dts.count = 0;
+    for (const auto& list : lists)
+    {
+        dts.removed = dts.count;
+        for (const auto& [from, to, pieces] : list)
+        {
+            assert(dts.count < DirtyThreats::MaxSize);
+            dts.from[dts.count]     = from;
+            dts.to[dts.count]       = to;
+            dts.pieces[dts.count++] = pieces;
+        }
+    }
+}
+
+}  // namespace
+
+// Makes the list of threats that a move changed, from the board before the move and the
+// dirty pieces.
+void compute_dirty_threats(Dirties& dirties) {
+    const DirtyPiece& dp    = dirties.dirtyPiece;
+    DirtyThreats&     dts   = dirties.dirtyThreats;
+    const __m512i     board = _mm512_loadu_si512(dirties.boardBefore.data());
+
+    assert(dirties.threatsPending);
+    dirties.threatsPending = false;
+
+    if (dp.add_sq != SQ_NONE || (dp.remove_sq != SQ_NONE && dp.remove_sq != dp.to))
+        return compute_dirty_threats_in_steps(dp, board, dts);
+
+    const Geometry::Surroundings before(board, dp.from);
+    const Geometry::Surroundings after(with_piece(board, dp.from, NO_PIECE), dp.to);
+
+    const Piece         captured = dp.remove_sq != SQ_NONE ? dp.remove_pc : NO_PIECE;
+    const ThreatVectors v(board, before, after, dp.from, dp.to, dp.pc, captured,
+                          ThreatVectors::OtherLines[captured != NO_PIECE][before.line_to(dp.to)]);
+
+    dts.removed = popcount(u32(v.valid));
+    dts.count   = popcount(v.valid);
+    _mm512_store_si512(dts.from.data(), v.from);
+    _mm512_store_si512(dts.to.data(), v.to);
+    _mm512_store_si512(dts.pieces.data(), v.pieces);
+}
+
+// Never called, all lists are made by compute_dirty_threats()
 template<bool PutPiece, bool ComputeRay, class NoRaysContaining>
-void Position::update_piece_threats(Piece               pc,
-                                    Square              s,
-                                    DirtyThreats* const dts,
-                                    // Silence spurious warning on GCC 10
-                                    [[maybe_unused]] NoRaysContaining noRaysContaining) const {
-    using namespace Geometry;
-
-    const auto squares = rayspace_permutation_for(s);
-    const auto pieces  = permute_board(squares, board);
-    const auto pbit    = convert_pieces_to_pbit(squares, pieces);
-    const u64  closest = find_closest(pbit);
-
-    if (type_of(pc) != KING)
-    {
-        const u64 outgoing = outgoing_threats(pc, pbit, closest);
-        const u64 incoming = incoming_threats(pc, pbit, closest);
-
-        write_multiple_dirties<PutPiece, false>(squares, pieces, outgoing, pc, s, dts);
-        write_multiple_dirties<PutPiece, true>(squares, pieces, incoming, pc, s, dts);
-    }
-
-    if constexpr (ComputeRay)
-    {
-        const u64 closest2 = [&] {
-            if constexpr (std::is_same_v<NoRaysContaining, std::nullptr_t>)
-                return closest;
-            else
-                return closest & exclusion_mask(squares, noRaysContaining);
-        }();
-
-        const u64 victims     = ray_flip(closest2 & non_king(pbit) & 0xFEFEFEFEFEFEFEFE);
-        const u64 sliders     = find_sliders(pbit, closest2);
-        const u64 discoveries = ray_fill(victims) & ray_fill(sliders);
-
-        write_slider_dirties<PutPiece>(squares, pieces, sliders & discoveries,
-                                       victims & discoveries, dts);
-    }
-}
-
-void update_piece_threats_on_move(
-  std::array<Piece, SQUARE_NB>& board, Piece pc, Square from, Square to, DirtyThreats* const dts) {
-    using namespace Geometry;
-
-    __m512i    mb        = _mm512_loadu_si512(board.data());
-    const auto src_board = mb;
-
-    mb = _mm512_mask_blend_epi8(square_bb(from), mb, _mm512_set1_epi8(NO_PIECE));
-    mb = _mm512_mask_blend_epi8(square_bb(to), mb, _mm512_set1_epi8(pc));
-    _mm512_storeu_si512(board.data(), mb);
-    const auto dst_board = mb;
-
-    const auto src_squares     = rayspace_permutation_for(from);
-    const auto dst_squares     = rayspace_permutation_for(to);
-    const auto src_pieces      = permute_board(src_squares, src_board);
-    const auto dst_pieces      = permute_board(dst_squares, dst_board);
-    const auto src_pbit        = convert_pieces_to_pbit(src_squares, src_pieces);
-    const auto dst_pbit        = convert_pieces_to_pbit(dst_squares, dst_pieces);
-    const u64  src_closest     = find_closest(src_pbit);
-    const u64  dst_closest     = find_closest(dst_pbit);
-    const u64  src_closest2    = src_closest & exclusion_mask(src_squares, to);
-    const u64  dst_closest2    = dst_closest & exclusion_mask(dst_squares, from);
-    const u64  src_victims     = ray_flip(src_closest2 & non_king(src_pbit) & 0xFEFEFEFEFEFEFEFE);
-    const u64  dst_victims     = ray_flip(dst_closest2 & non_king(dst_pbit) & 0xFEFEFEFEFEFEFEFE);
-    const u64  src_sliders     = find_sliders(src_pbit, src_closest2);
-    const u64  dst_sliders     = find_sliders(dst_pbit, dst_closest2);
-    const u64  src_discoveries = ray_fill(src_victims) & ray_fill(src_sliders);
-    const u64  dst_discoveries = ray_fill(dst_victims) & ray_fill(dst_sliders);
-
-    if (type_of(pc) != KING)
-    {
-        const u64 src_outgoing = outgoing_threats(pc, src_pbit, src_closest);
-        const u64 dst_outgoing = outgoing_threats(pc, dst_pbit, dst_closest);
-        const u64 src_incoming = incoming_threats(pc, src_pbit, src_closest);
-        const u64 dst_incoming = incoming_threats(pc, dst_pbit, dst_closest);
-
-        write_multiple_dirties<false, false>(src_squares, src_pieces, src_outgoing, pc, from, dts);
-        write_multiple_dirties<false, true>(src_squares, src_pieces, src_incoming, pc, from, dts);
-        write_multiple_dirties<true, false>(dst_squares, dst_pieces, dst_outgoing, pc, to, dts);
-        write_multiple_dirties<true, true>(dst_squares, dst_pieces, dst_incoming, pc, to, dts);
-    }
-
-    write_slider_dirties<false>(src_squares, src_pieces, src_sliders & src_discoveries,
-                                src_victims & src_discoveries, dts);
-    write_slider_dirties<true>(dst_squares, dst_pieces, dst_sliders & dst_discoveries,
-                               dst_victims & dst_discoveries, dts);
-}
-
-void update_piece_threats_on_mutate(
-  std::array<Piece, SQUARE_NB>& board, Piece oldPc, Piece pc, Square s, DirtyThreats* const dts) {
-    using namespace Geometry;
-
-    __m512i    mb        = _mm512_loadu_si512(board.data());
-    const auto src_board = mb;
-
-    mb = _mm512_mask_blend_epi8(square_bb(s), mb, _mm512_set1_epi8(pc));
-    _mm512_storeu_si512(board.data(), mb);
-
-    const auto squares = rayspace_permutation_for(s);
-    const auto pieces  = permute_board(squares, src_board);
-    const auto pbit    = convert_pieces_to_pbit(squares, pieces);
-    const u64  closest = find_closest(pbit);
-
-    const u64 old_outgoing = outgoing_threats(oldPc, pbit, closest);
-    const u64 old_incoming = incoming_threats(oldPc, pbit, closest);
-    const u64 new_outgoing = outgoing_threats(pc, pbit, closest);
-    const u64 new_incoming = incoming_threats(pc, pbit, closest);
-
-    write_multiple_dirties<false, false>(squares, pieces, old_outgoing, oldPc, s, dts);
-    write_multiple_dirties<false, true>(squares, pieces, old_incoming, oldPc, s, dts);
-    write_multiple_dirties<true, false>(squares, pieces, new_outgoing, pc, s, dts);
-    write_multiple_dirties<true, true>(squares, pieces, new_incoming, pc, s, dts);
+void Position::update_piece_threats(Piece, Square, DirtyThreats* const, NoRaysContaining) const {
+    sf_unreachable();
 }
 
 #else
@@ -1417,11 +1515,11 @@ void Position::update_piece_threats(Piece               pc,
     const Bitboard  sliders = (pieces(BISHOP, QUEEN) & bAttacks) | (pieces(ROOK, QUEEN) & rAttacks);
 
     auto process_sliders = [&](bool addDirectAttacks) {
-        const Bitboard noRaysContainingBB = [&] {
+        const Bitboard otherEnd = [&] {
             if constexpr (std::is_same_v<NoRaysContaining, std::nullptr_t>)
-                return -1;
+                return Bitboard(0);
             else
-                return s | noRaysContaining;
+                return square_bb(noRaysContaining);
         }();
 
         Bitboard b = sliders;
@@ -1430,11 +1528,14 @@ void Position::update_piece_threats(Piece               pc,
             Square sliderSq = pop_lsb(b);
             Piece  slider   = piece_on(sliderSq);
 
-            const Bitboard ray        = ray_pass_bb(sliderSq, s);
-            const Bitboard discovered = ray & sliderAttacks & occupiedNoK;
+            // On their line, the first pieces seen from s are the slider and what it attacks
+            // through s. Along the line of the move itself nothing changes: its way is empty,
+            // so its other end is never the square of the slider or one behind it.
+            const Bitboard line       = line_through_bb(s, sliderSq);
+            const Bitboard discovered = (line & sliderAttacks & occupiedNoK) ^ sliderSq;
 
             assert(!more_than_one(discovered));
-            if (discovered && (ray & noRaysContainingBB) != noRaysContainingBB)
+            if (discovered && !(line & otherEnd))
             {
                 const Square threatenedSq = lsb(discovered);
                 const Piece  threatenedPc = piece_on(threatenedSq);
@@ -1506,10 +1607,30 @@ Key Position::prefetch_key(Move m) const {
 
     k ^= Zobrist::psq[captured][to] ^ Zobrist::psq[pc][to] ^ Zobrist::psq[pc][from];
 
-    if (captured || type_of(pc) == PAWN)
-        return k;
+    // Captures and pawn moves set the counter back
+    return adjust_key50<true>(k, st->rule50 * !((type_of(pc) == PAWN) | bool(captured)));
+}
 
-    return adjust_key50<true>(k);
+// The key of the position after a legal move. Only a move that does more to the key than to take one
+// piece from its square to another and to end the right to capture en passant is made to find out.
+Key Position::key_after(Move m) {
+    const Square from = m.from_sq();
+    const Square to   = m.to_sq();
+
+    const bool doubleStep = type_of(piece_on(from)) == PAWN && (int(to) ^ int(from)) == 16;
+
+    if (m.type_of() != NORMAL || doubleStep
+        || (st->castlingRights & (castlingRightsMask[from] | castlingRightsMask[to])))
+    {
+        do_move(m);
+        const Key k = key();
+        undo_move(m);
+        return k;
+    }
+
+    const Key ep = st->epSquare != SQ_NONE ? Zobrist::enpassant[file_of(st->epSquare)] : 0;
+
+    return prefetch_key(m) ^ ep;
 }
 
 // Helper used to do/undo a castling move. This is a bit
@@ -1557,9 +1678,7 @@ void Position::do_null_move() {
     st                    = &stateInfos[stateIdx];
 
     // Remaining fields are recomputed, invalidated or overwritten below.
-    std::memcpy(st, previousSt, offsetof(StateInfo, blockersForKing));
-    st->piecePlacement = previousSt->piecePlacement;
-
+    std::memcpy(st, previousSt, offsetof(StateInfo, move));
 
     if (st->epSquare != SQ_NONE)
     {
@@ -1569,13 +1688,14 @@ void Position::do_null_move() {
 
     st->key ^= Zobrist::side;
 
-    st->repWindow = 0;
+    st->repWindow      = 0;
+    st->leftPlacements = 0;
 
     st->capturedPiece = NO_PIECE;
 
     sideToMove = ~sideToMove;
 
-    set_extra_bitboards();
+    clear_extra_bitboards();
 
     st->repetition = 0;
 
@@ -1595,8 +1715,9 @@ void Position::undo_null_move() {
 
 
 // Tests if the SEE (Static Exchange Evaluation)
-// value of the move is greater or equal to the given threshold. We'll use an
-// algorithm similar to alpha-beta pruning with a null window.
+// value of the move is greater or equal to the given threshold. Most moves are
+// decided here, by the values of the two pieces and by the squares the opponent
+// attacks, only the others need the exchange itself.
 bool Position::see_ge(Move m, int threshold) const {
 
     assert(m.is_ok());
@@ -1605,9 +1726,10 @@ bool Position::see_ge(Move m, int threshold) const {
     if (m.type_of() != NORMAL)
         return VALUE_ZERO >= threshold;
 
-    Square from = m.from_sq(), to = m.to_sq();
+    const Square from = m.from_sq(), to = m.to_sq();
 
     assert(piece_on(from) != NO_PIECE);
+    assert(color_of(piece_on(from)) == sideToMove);
 
     int swap = PieceValue[piece_on(to)] - threshold;
     if (swap < 0)
@@ -1617,7 +1739,43 @@ bool Position::see_ge(Move m, int threshold) const {
     if (swap <= 0)
         return true;
 
-    assert(color_of(piece_on(from)) == sideToMove);
+    // The opponent can take back only if it attacks the target square, or the
+    // origin of the move, where a line to the target may open.
+    const Bitboard attacked = st->threats[ALL_PIECES];
+    if (!(attacked & (square_bb(from) | to)) && attacked)
+        return true;
+
+    return exchange_ge(from, to, swap);
+}
+
+// The second part of see_ge(): what the maps of the attacked squares know about the
+// captures on the target square. The value of the moved piece minus what the move may
+// still lose is in swap, which is positive.
+bool Position::exchange_ge(Square from, Square to, int swap) const {
+
+    // The threats look through our king and do not know about pinned pieces
+    if (const Bitboard* t = st->threats; t[ALL_PIECES])
+    {
+        // Only a slider that attacks the origin of the move can attack the target
+        // after it, and not before
+        if (!(t[ALL_PIECES] & to) && !((t[BISHOP] | t[ROOK] | t[QUEEN]) & from))
+            return true;
+
+        // The move fails at once if a piece of less value than swap attacks the target
+        const Bitboard lesser =
+          (swap > PawnValue ? t[PAWN] : 0) | (swap > KnightValue ? t[KNIGHT] : 0)
+          | (swap > BishopValue ? t[BISHOP] : 0) | (swap > RookValue ? t[ROOK] : 0);
+        if ((lesser & to) && !checkers() && !pinners(sideToMove))
+            return false;
+    }
+
+    return play_exchange(from, to, swap);
+}
+
+// The last part of see_ge(): plays out the captures on the target square. We'll
+// use an algorithm similar to alpha-beta pruning with a null window.
+sf_never_inline bool Position::play_exchange(Square from, Square to, int swap) const {
+
     Bitboard occupied  = pieces() ^ from ^ to;  // xoring to is important for pinned piece logic
     Color    stm       = sideToMove;
     Bitboard attackers = attackers_to(to, occupied);
@@ -1712,6 +1870,33 @@ bool Position::is_draw(int ply) const {
     return is_repetition(ply);
 }
 
+// Whether the pieces, once those on two squares have changed places, stand as they did some plies
+// ago. Asked to be sure when the keys say so, which is rare. All moves since then are reversible,
+// so they are taken back on a copy of the board. After castling the keys differ, as the castling
+// rights do.
+sf_never_inline bool Position::same_placement(int plies, Square s1, Square s2) const {
+
+    assert(plies <= st->repWindow);
+
+    std::array<Piece, SQUARE_NB> now = board, past = board;
+    std::swap(now[s1], now[s2]);
+
+    for (int i = 0; i < plies; ++i)
+    {
+        const Move m = stateInfos[(stateIdx - i) & (MAX_HIST - 1)].move;
+
+        if (m.type_of() == CASTLING)
+            return false;
+
+        assert(m.type_of() == NORMAL && past[m.from_sq()] == NO_PIECE);
+
+        past[m.from_sq()] = past[m.to_sq()];
+        past[m.to_sq()]   = NO_PIECE;
+    }
+
+    return now == past;
+}
+
 // Return a draw score if a position repeats once earlier but strictly
 // after the root, or repeats twice before or at the root.
 bool Position::is_repetition(int ply) const { return st->repetition && st->repetition < ply; }
@@ -1729,6 +1914,10 @@ bool Position::has_repeated() const {
 // Tests if the position has a move which draws by repetition.
 // This function accurately matches the outcome of is_draw() over all legal moves.
 bool Position::upcoming_repetition(int ply) const {
+
+    if (!may_repeat())
+        return false;
+
     Key originalKey = st->key;
     Key other       = originalKey ^ stateInfos[(stateIdx - 1) & (MAX_HIST - 1)].key ^ Zobrist::side;
 
@@ -1759,10 +1948,7 @@ bool Position::upcoming_repetition(int ply) const {
                 // The path must be clear of pieces for a move to be legal.
                 if (!((between_bb(s1, s2) ^ s2) & pieces()))
                 {
-                    auto b = st->piecePlacement;
-                    swap_nibble(b, s1, s2);
-
-                    if (b == stp->piecePlacement)
+                    if (same_placement(i, s1, s2))
                     {
                         // For nodes before or at the root, check that the move is a
                         // repetition rather than a move to the current position.

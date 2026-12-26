@@ -223,6 +223,12 @@ class ValueList {
         values_[size_] = value;
         size_ += value < max;
     }
+    // pushes back value if asked to, without a branch
+    void push_back_if(const T& value, bool wanted) {
+        assert(size_ < MaxSize);
+        values_[size_] = value;
+        size_ += wanted;
+    }
     const T* begin() const { return values_; }
     const T* end() const { return values_ + size_; }
     const T& operator[](int index) const { return values_[index]; }
@@ -536,11 +542,14 @@ void move_to_front(std::vector<T>& vec, Predicate pred) {
 
 #if defined(__GNUC__)
     #define sf_always_inline inline __attribute__((always_inline))
+    #define sf_never_inline __attribute__((noinline))
 #elif defined(_MSC_VER)
     #define sf_always_inline __forceinline
+    #define sf_never_inline __declspec(noinline)
 #else
     // plain inline for other compilers
     #define sf_always_inline inline
+    #define sf_never_inline
 #endif
 
 #if defined(__clang__)
@@ -581,11 +590,41 @@ void move_to_front(std::vector<T>& vec, Predicate pred) {
 
 #ifdef __clang__
     #define UNROLLED_FOR(...) _Pragma("clang loop unroll(full)") for (__VA_ARGS__)
+    #define ROLLED_FOR(...) _Pragma("clang loop unroll(disable)") for (__VA_ARGS__)
 #elif defined(__GNUC__)
     #define UNROLLED_FOR(...) _Pragma("GCC unroll 32") for (__VA_ARGS__)
+    #define ROLLED_FOR(...) _Pragma("GCC unroll 1") for (__VA_ARGS__)
 #else
     #define UNROLLED_FOR(...) for (__VA_ARGS__)
+    #define ROLLED_FOR(...) for (__VA_ARGS__)
 #endif
+
+// x / D without the division instruction. GCC optimizes code that is rare in the profile for size
+// and divides there even by constants, which takes over 20 cycles on Intel CPUs before Ice Lake.
+template<i64 D, typename T>
+sf_always_inline constexpr T divide(const T x) {
+    static_assert(D > 1 && (std::is_same_v<T, i32> || std::is_same_v<T, i64>) );
+
+    constexpr int Log2 = [] {
+        int n = 0;
+        while ((i64(1) << n) < D)
+            ++n;
+        return n;
+    }();
+
+    if constexpr (D == i64(1) << Log2)
+        return (x + ((x >> (8 * sizeof(T) - 1)) & T(D - 1))) >> Log2;
+    else
+    {
+        // The reciprocal is rounded up, which adds less than 1 / D to the quotient of any x of
+        // 32 bits. Negative quotients are rounded towards zero afterwards.
+        static_assert(sizeof(T) == 4 && D < i64(1) << 31);
+        constexpr int Shift = 31 + Log2;
+        constexpr i64 Mult  = ((i64(1) << Shift) + D - 1) / D;
+
+        return T((x * Mult) >> Shift) + (x < 0);
+    }
+}
 
 void set_console_utf8();
 

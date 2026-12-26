@@ -62,6 +62,8 @@ class K32H3 {
       {PS_NONE, PS_B_PAWN, PS_B_KNIGHT, PS_B_BISHOP, PS_B_ROOK, PS_B_QUEEN, PS_KING, PS_NONE,
        PS_NONE, PS_W_PAWN, PS_W_KNIGHT, PS_W_BISHOP, PS_W_ROOK, PS_W_QUEEN, PS_KING, PS_NONE}};
 
+    static const std::array<u16, PIECE_NB>& piece_offsets(Color perspective, Square ksq);
+
    public:
     // Hash value embedded in the evaluation file
     static constexpr u32 HashValue = 0xab005cefu;
@@ -125,9 +127,13 @@ class K32H3 {
     // on some square
     static IndexType make_index(Color perspective, Square s, Piece pc, Square ksq);
 
-    // Get a list of indices for recently changed features
-    static void append_changed_indices(
-      Color perspective, Square ksq, const DiffType& diff, IndexList& removed, IndexList& added);
+    // As in FullThreats
+    static void list_changed_rows(Color             perspective,
+                                  Square            ksq,
+                                  const DiffType&   diff,
+                                  const WeightType* weights,
+                                  RowLists&         lists,
+                                  bool              takeBack);
 
     // Returns whether the change stored in this DirtyPiece means that a full
     // accumulator refresh is required
