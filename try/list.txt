@@ -1,3 +1,5 @@
-picker 2753196 all
-tt 2753196 all
 position 2753196 all
+check_info 2753196 all
+small_speedups 2753196 all
+p2 2753196 all
+p3 2753196 all

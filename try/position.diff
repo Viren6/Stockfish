@@ -1,8 +1,16 @@
 diff --git a/src/position.cpp b/src/position.cpp
-index ea0bd4f5b..3bf5cc9cc 100644
+index ea0bd4f5b..0b4243c7a 100644
 --- a/src/position.cpp
 +++ b/src/position.cpp
-@@ -56,7 +56,7 @@ namespace Zobrist {
+@@ -30,6 +30,7 @@
+ #include <memory>
+ #include <sstream>
+ #include <string_view>
++#include <utility>
+ 
+ #include "bitboard.h"
+ #include "history.h"
+@@ -56,7 +57,7 @@ namespace Zobrist {
  constexpr Key side = 1ULL;
  
  // No combination of ep and castling key components may cancel, so that a
@@ -11,7 +19,7 @@ index ea0bd4f5b..3bf5cc9cc 100644
  static_assert(
    [] {
        for (int a = 0; a < CASTLING_RIGHT_NB; ++a)
-@@ -73,7 +73,7 @@ static_assert(
+@@ -73,7 +74,7 @@ static_assert(
                    }
        return true;
    }(),
@@ -20,7 +28,7 @@ index ea0bd4f5b..3bf5cc9cc 100644
    "and key guarantee a unique position");
  
  // the least significant bit is reserved for the side to move
-@@ -99,28 +99,6 @@ constexpr std::string_view PieceToChar(" PNBRQK  pnbrqk");
+@@ -99,28 +100,6 @@ constexpr std::string_view PieceToChar(" PNBRQK  pnbrqk");
  static constexpr Piece Pieces[] = {W_PAWN, W_KNIGHT, W_BISHOP, W_ROOK, W_QUEEN, W_KING,
                                     B_PAWN, B_KNIGHT, B_BISHOP, B_ROOK, B_QUEEN, B_KING};
  
@@ -49,7 +57,7 @@ index ea0bd4f5b..3bf5cc9cc 100644
  }  // namespace
  
  
-@@ -642,8 +620,6 @@ void Position::set_state() const {
+@@ -642,8 +621,6 @@ void Position::set_state() const {
  
      st->key ^= Zobrist::castling[st->castlingRights];
      st->materialKey = compute_material_key();
@@ -58,7 +66,7 @@ index ea0bd4f5b..3bf5cc9cc 100644
  }
  
  Key Position::compute_material_key() const {
-@@ -931,6 +907,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -931,6 +908,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
      assert(captured == NO_PIECE || color_of(captured) == (m.type_of() != CASTLING ? them : us));
      assert(type_of(captured) != KING);
  
@@ -68,7 +76,7 @@ index ea0bd4f5b..3bf5cc9cc 100644
      if (m.type_of() == CASTLING)
      {
          assert(pc == make_piece(us, KING));
-@@ -984,8 +963,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -984,8 +964,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
            Zobrist::material(captured, pieceCount[captured] - (m.type_of() != EN_PASSANT));
  
          // Reset rule 50 counter
@@ -80,7 +88,7 @@ index ea0bd4f5b..3bf5cc9cc 100644
      }
      else
          dp.remove_sq = SQ_NONE;
-@@ -1063,8 +1043,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -1063,8 +1044,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
          st->pawnKey ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
  
          // Reset rule 50 draw counter
@@ -92,7 +100,7 @@ index ea0bd4f5b..3bf5cc9cc 100644
      }
  
      else
-@@ -1118,21 +1099,22 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -1118,21 +1100,22 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
      // Update king attacks used for fast check detection
      set_extra_bitboards();
  
@@ -123,7 +131,7 @@ index ea0bd4f5b..3bf5cc9cc 100644
  
      assert(pos_is_ok());
  
-@@ -1512,6 +1494,27 @@ Key Position::prefetch_key(Move m) const {
+@@ -1512,6 +1495,27 @@ Key Position::prefetch_key(Move m) const {
      return adjust_key50<true>(k);
  }
  
@@ -151,7 +159,7 @@ index ea0bd4f5b..3bf5cc9cc 100644
  // Helper used to do/undo a castling move. This is a bit
  // tricky in Chess960 where from/to squares can overlap.
  template<bool Do>
-@@ -1558,8 +1561,6 @@ void Position::do_null_move() {
+@@ -1558,8 +1562,6 @@ void Position::do_null_move() {
  
      // Remaining fields are recomputed, invalidated or overwritten below.
      std::memcpy(st, previousSt, offsetof(StateInfo, blockersForKing));
@@ -160,7 +168,7 @@ index ea0bd4f5b..3bf5cc9cc 100644
  
      if (st->epSquare != SQ_NONE)
      {
-@@ -1569,7 +1570,8 @@ void Position::do_null_move() {
+@@ -1569,7 +1571,8 @@ void Position::do_null_move() {
  
      st->key ^= Zobrist::side;
  
@@ -170,7 +178,7 @@ index ea0bd4f5b..3bf5cc9cc 100644
  
      st->capturedPiece = NO_PIECE;
  
-@@ -1725,10 +1727,42 @@ bool Position::has_repeated() const {
+@@ -1725,10 +1728,42 @@ bool Position::has_repeated() const {
      return false;
  }
  
@@ -213,7 +221,7 @@ index ea0bd4f5b..3bf5cc9cc 100644
      Key originalKey = st->key;
      Key other       = originalKey ^ stateInfos[(stateIdx - 1) & (MAX_HIST - 1)].key ^ Zobrist::side;
  
-@@ -1757,18 +1791,12 @@ bool Position::upcoming_repetition(int ply) const {
+@@ -1757,18 +1792,12 @@ bool Position::upcoming_repetition(int ply) const {
                  Square s2   = move.to_sq();
  
                  // The path must be clear of pieces for a move to be legal.
