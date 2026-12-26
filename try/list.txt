@@ -1,4 +1,1 @@
-check_info 2753196 all
-fixes 2753196 all
-numa 2753196 all
-four_networks 2753196 all
+all_patches 2939432 all
