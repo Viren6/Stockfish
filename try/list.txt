@@ -1,2 +1,2 @@
-rows1 2753196 all
-rows2 2753196 all
+features_a 2753196 all
+features_b 2753196 all

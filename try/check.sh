@@ -2,6 +2,8 @@
 # check.sh KIND PART PARTS      builds Stockfish with each patch of patches/list.txt (NAME BENCH CLASS) alone and compares the bench with the one it should have. No warning is allowed.
 # KIND says what is built; PART of PARTS takes every PARTS-th patch. Ends with one line for each patch; the exit code says whether all is well.
 K=$1 PART=${2:-0} PARTS=${3:-1}; T=$PWD; TREE=$T/tree; N=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4); mkdir -p $T/nets $T/w; bad=0; rows=""; errs=""
+# the files of the tablebase test, once for the whole job and with repeats: GitHub sometimes answers 504
+syz() { [ -d "$T/syzygy" ] || for i in 1 2 3 4 5 6; do rm -rf "$T/syz_tmp"; mkdir -p "$T/syz_tmp"; curl -sfL https://github.com/niklasf/python-chess/archive/9b9aa13f9f36d08aadfabff872882f4ab1494e95.tar.gz | tar -C "$T/syz_tmp" --strip-components=1 -xzf - 2> /dev/null && [ -s "$T/syz_tmp/KBvK.rtbw" ] && mv "$T/syz_tmp" "$T/syzygy" && break; sleep $((i * 10)); done; [ -d "$T/syzygy" ] && [ ! -d "$1/syzygy" ] && cp -r "$T/syzygy" "$1/syzygy"; }
 fetch() { if command -v curl > /dev/null; then curl -sfL --max-time 300 $1 -o $2; else wget -q --timeout=300 --tries=1 $1 -O $2; fi; }
 nets() { # the networks a source names, each fetched once
   for n in $(grep -ohE 'nn-[0-9a-f]{12}\.nnue' $1/src/evaluate.h | sort -u); do
@@ -41,7 +43,7 @@ i=0; while read -r P BENCH CLASS; do [ "$P" ] || continue; [ $((i++ % PARTS)) = 
     tsan|ubsan|asan|plain)
              s=; [ $K = tsan ] && s=sanitize=thread; [ $K = ubsan ] && s=sanitize=undefined; [ $K = asan ] && s=sanitize=address; o=none; [ $K = tsan ] && o=sanitizer-thread; [ $K = ubsan ] && o=sanitizer-undefined; make clean > /dev/null 2>&1
              if CXXFLAGS="-O2 -fno-inline" make -j$N ARCH=x86-64-avx2 $s debug=yes optimize=no build > build.log 2>&1; then
-               if timeout 1500 python3 ../tests/instrumented.py --$o ./stockfish > test.log 2>&1; then say "$K tests ok"; else cp test.log build.log; fail "$K tests" "$(grep -aE 'FAILED|WARNING|runtime error|Error|assert' test.log | sort | uniq -c | sort -rn | head -5 | cut -c1-220 | tr '\n' '~')"; fi
+               syz ../tests; if timeout 1500 python3 ../tests/instrumented.py --$o ./stockfish > test.log 2>&1; then say "$K tests ok"; else cp test.log build.log; fail "$K tests" "$(grep -aE 'FAILED|WARNING|runtime error|Error|assert' test.log | sort | uniq -c | sort -rn | head -5 | cut -c1-220 | tr '\n' '~')"; fi
                if [ $K = plain ]; then for t in perft reprosearch; do timeout 900 bash ../tests/$t.sh > $t.log 2>&1 && say "$t ok" || { cp $t.log build.log; fail $t "$(tail -3 $t.log | tr '\n' '~' | cut -c1-200)"; }; done; fi
              else fail "$K build" "$(grep -aE 'error' build.log | head -3 | cut -c1-200 | tr '\n' '~')"; fi ;;
   esac

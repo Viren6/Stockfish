@@ -18,7 +18,7 @@ index 27b156bb6..e13ab2a8f 100644
  
  #if defined(__clang__)
 diff --git a/src/nnue/features/full_threats.cpp b/src/nnue/features/full_threats.cpp
-index 1b672a549..258c20644 100644
+index 1b672a549..aaea79869 100644
 --- a/src/nnue/features/full_threats.cpp
 +++ b/src/nnue/features/full_threats.cpp
 @@ -37,6 +37,8 @@ struct alignas(64) ThreatLUTs {
@@ -155,27 +155,27 @@ index 1b672a549..258c20644 100644
  
 -void FullThreats::append_active_indices(Color perspective, const Position& pos, IndexList& active) {
 -    const Square   ksq                = pos.square<KING>(perspective);
-+            for (int from = SQ_A1; from <= SQ_H8; ++from)
++            for (Square from = SQ_A1; from <= SQ_H8; ++from)
 +            {
 +                if (pt == PAWN && (from < SQ_A2 || from > SQ_H7))
 +                    continue;
 +
-+                const Bitboard attacks = Attacks::attacks_bb(pt, Square(from), color_of(attacker));
++                const Bitboard attacks = Attacks::attacks_bb(pt, from, color_of(attacker));
 +
 +                // Square by square, as MSVC calculates wrong rows in a loop with pop_lsb()
-+                for (int to = SQ_A1; to <= SQ_H8; ++to)
-+                    if (attacks >> to & 1)
++                for (Square to = SQ_A1; to <= SQ_H8; ++to)
++                    if (attacks & to)
 +                    {
 +                        const IndexType row =
-+                          row_number({attacker, attacked, Square(from), Square(to), true}) / 4;
++                          row_number({attacker, attacked, from, to, true}) / 4;
 +                        const IndexType feature =
-+                          feature_index(attacker, Square(from), Square(to), attacked);
++                          feature_index(attacker, from, to, attacked);
 +
 +                        // Of two mutual threats one is a feature, the rows of both belong to it
 +                        features[row] =
 +                          u16(feature < Dimensions
 +                                ? feature
-+                                : feature_index(attacked, Square(to), Square(from), attacker));
++                                : feature_index(attacked, to, from, attacker));
 +                    }
 +            }
 +        }
