@@ -1,6 +1,2 @@
-two_moves rows ubuntu-24.04
-two_moves rows ubuntu-24.04
-two_moves rows ubuntu-24.04-arm
-row_order accumulator ubuntu-24.04
-row_order accumulator ubuntu-24.04-arm
-row_order accumulator ubuntu-24.04-arm
+first_loop nonzero_list ubuntu-24.04-arm
+first_loop nonzero_list ubuntu-24.04-arm
