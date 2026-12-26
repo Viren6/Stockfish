@@ -1,6 +1,3 @@
-transform_addresses - ubuntu-24.04-arm
-transform_addresses - ubuntu-24.04-arm
-transform_output - ubuntu-24.04-arm
-transform_output - ubuntu-24.04-arm
-layers_new - ubuntu-24.04
-layers_new - ubuntu-24.04
+fewer_updates accumulator ubuntu-24.04-arm
+fewer_updates accumulator ubuntu-24.04
+fewer_updates accumulator ubuntu-24.04
