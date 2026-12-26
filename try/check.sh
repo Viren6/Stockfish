@@ -24,10 +24,14 @@ i=0; while read -r P BENCH CLASS; do [ "$P" ] || continue; [ $((i++ % PARTS)) = 
     gcc)     b "${LABEL} avx2" x86-64-avx2 gcc g++ ;;
     clang)   b "${LABEL} avx2" x86-64-avx2 clang ${CXX_NAME:-clang++} ;;
     debug)   CX="-Werror -D_GLIBCXX_DEBUG" b "asserts avx2" x86-64-avx2 gcc g++ optimize=no debug=yes EXTRACXXFLAGS=-O1 ;;
-    arm)     b armv8 armv8 gcc g++ $Q; b dotprod armv8-dotprod gcc g++ $Q; b "clang dotprod" armv8-dotprod clang clang++ $Q; b general-64 general-64 gcc g++ $Q ;;
+    arm)     b armv8 armv8 gcc g++ $Q; b dotprod armv8-dotprod gcc g++ $Q; b "clang dotprod" armv8-dotprod clang clang++ $Q ;;
     mac)     b apple apple-silicon clang clang++ $Q ;;
     macintel) b avx2 x86-64-avx2 clang clang++ $Q; b sse41 x86-64-sse41-popcnt clang clang++ $Q ;;
     mingw)   b avx2 x86-64-avx2 mingw g++ $Q ;;
+    universal) case $(uname -sm) in Darwin*) softwareupdate --install-rosetta --agree-to-license > /dev/null 2>&1
+               if make -j$N macos-lipo COMP=clang > build.log 2>&1; then for x in arm64 x86_64; do r=$(EXE="arch -$x ./stockfish" bash ../tests/signature.sh $BENCH 2>&1); arch -$x ./stockfish bench 2>&1 | grep -q "Nodes searched *: $BENCH" && say "$x slice ok" || fail "$x slice" "$(echo "$r" | head -3 | tr '\n' ' ' | cut -c1-300)"; done
+               else fail universal "$(grep -aE 'error:|Error [0-9]|undefined|internal compiler|Segmentation' build.log | head -4 | cut -c1-260 | tr '\n' '~')"; fi ;;
+             *aarch64) CX= b universal arm64-universal gcc g++ ;; Linux*) CX= b universal x86-64-universal gcc g++ ;; *) CX= b universal x86-64-universal mingw g++ ;; esac; say "$(($(wc -c < $(ls stockfish.exe stockfish 2>/dev/null | head -1)) / 1048576)) MB" ;;
     msvc)    export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
              for v in "avx2|/arch:AVX2|1" "avx512icl|/arch:AVX512 /DUSE_AVX512 /DUSE_VNNI /DUSE_AVX512ICL /DUSE_PEXT|"; do IFS='|' read -r a fl run <<< "$v"; rm -f stockfish.exe *.obj
                if cl /nologo /std:c++17 /MT /EHsc /O2 /MP /W3 /WX /permissive- /DUSE_POPCNT /DUSE_SSE2 /DUSE_SSSE3 /DUSE_SSE41 /DUSE_AVX2 $fl /Fe:stockfish.exe *.cpp nnue/*.cpp nnue/features/*.cpp syzygy/*.cpp /link /STACK:8388608 shell32.lib > build.log 2>&1; then

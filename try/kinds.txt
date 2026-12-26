@@ -1,1 +1,1 @@
-msvc clang-23
+universal universalarm universalmac mac macintel msvc mingw iwyu

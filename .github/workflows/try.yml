@@ -48,6 +48,8 @@ jobs:
           sudo sysctl -w vm.mmap_rnd_bits=28 || true
       - if: matrix.c.k == 'msvc'
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with: { path: nets, key: nets-36f9fbc7c134-c4ea7c94357a-f40090073e75-891665d6141b, enableCrossOsArchive: true }
       - shell: bash
         run: LABEL=${{ matrix.c.l }} CXX_NAME=${{ matrix.c.x || 'clang++' }} bash try/check.sh ${{ matrix.c.k }}
   mingw:
@@ -66,4 +68,6 @@ jobs:
         with: { repository: official-stockfish/Stockfish, ref: "${{ env.COMMIT }}", path: tree, persist-credentials: false }
       - uses: msys2/setup-msys2@e9898307ac31d1a803454791be09ab9973336e1c # v2.31.1
         with: { msystem: MINGW64, install: mingw-w64-x86_64-gcc make git patch }
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with: { path: nets, key: nets-36f9fbc7c134-c4ea7c94357a-f40090073e75-891665d6141b, enableCrossOsArchive: true }
       - run: bash try/check.sh mingw
