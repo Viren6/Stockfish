@@ -1,1 +1,1 @@
-msvc
+arm mac
