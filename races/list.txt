@@ -1,4 +1,3 @@
-accumulator - ubuntu-24.04-arm
-accumulator - ubuntu-24.04-arm
-accumulator - ubuntu-24.04-arm
-row_order accumulator ubuntu-24.04-arm
+first_layer - ubuntu-24.04
+first_layer - ubuntu-24.04
+first_layer - ubuntu-24.04-arm
