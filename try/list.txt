@@ -1,4 +1,2 @@
-move_histories 2753196 all
-net_material 2753196 all
 row_order 2753196 all
-fixes 2753196 all
+tables 2753196 all

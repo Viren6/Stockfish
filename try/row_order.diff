@@ -15,7 +15,7 @@ index e116029d5..67e20112b 100644
  #if defined(ARCH)
          // A universal binary holds several architectures, which store the network differently.
 diff --git a/src/nnue/features/full_threats.cpp b/src/nnue/features/full_threats.cpp
-index 1b672a549..13aa919f6 100644
+index 1b672a549..714798451 100644
 --- a/src/nnue/features/full_threats.cpp
 +++ b/src/nnue/features/full_threats.cpp
 @@ -37,6 +37,8 @@ struct alignas(64) ThreatLUTs {
@@ -50,7 +50,7 @@ index 1b672a549..13aa919f6 100644
          }
  
          offsets[pt] = offset;
-@@ -101,24 +108,104 @@ constexpr auto init_threat_luts() {
+@@ -101,24 +108,106 @@ constexpr auto init_threat_luts() {
  
  constexpr ThreatLUTs threat_luts = init_threat_luts();
  
@@ -91,18 +91,20 @@ index 1b672a549..13aa919f6 100644
 +        }
 +
 +    for (PieceType pt : {PAWN, KNIGHT, BISHOP, ROOK, QUEEN})
-+        for (int from = SQ_A1; from <= SQ_H8; ++from)
++        for (Square from = SQ_A1; from <= SQ_H8; ++from)
 +        {
-+            const int   half   = (from & 7) >= FILE_E;
-+            const int   mirror = 7 * half;
-+            const auto& row    = threat_luts.lut2[pt][from ^ mirror];
++            const int      half    = file_of(from) >= FILE_E;
++            const int      mirror  = 7 * half;
++            const auto&    row     = threat_luts.lut2[pt][int(from) ^ mirror];
++            const int      first   = threat_luts.before[pt][int(from) ^ mirror] - row[0];
++            const Bitboard attacks = Attacks::attacks_bb(pt, from, WHITE);
 +
 +            for (int to = SQ_A1; to <= SQ_H8; ++to)
-+            {
-+                const int threat =
-+                  threat_luts.before[pt][from ^ mirror] + row[to ^ mirror] - row[0];
-+                tables.squares[pt][from][to] = u16(4 * threat + 2 * (half ^ (threat & 1)));
-+            }
++                if (attacks >> to & 1)
++                {
++                    const int threat             = first + row[to ^ mirror];
++                    tables.squares[pt][from][to] = u16(4 * threat + 2 * (half ^ (threat & 1)));
++                }
 +        }
 +
 +    return tables;
@@ -168,7 +170,7 @@ index 1b672a549..13aa919f6 100644
      const Square   ksq                = pos.square<KING>(perspective);
      const Bitboard occupied           = pos.pieces();
      const Bitboard pawnTargets        = pos.pieces(KNIGHT, ROOK);
-@@ -135,7 +222,7 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos,
+@@ -135,7 +224,7 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos,
              Piece     attacked = pos.piece_on(to);
              Piece     attacker = make_piece(c, PAWN);
              IndexType index    = make_index(perspective, attacker, from, to, attacked, ksq);
@@ -177,7 +179,7 @@ index 1b672a549..13aa919f6 100644
          }
      };
  
-@@ -161,91 +248,25 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos,
+@@ -161,91 +250,25 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos,
                      Square    to       = pop_lsb(attacks);
                      Piece     attacked = pos.piece_on(to);
                      IndexType index    = make_index(perspective, attacker, from, to, attacked, ksq);
