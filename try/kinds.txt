@@ -1,1 +1,1 @@
-vg-1 vg-2 vg-3 vg-4 vt-1 vt-2 vt-3 vt-4
+mac macintel universal universalarm plain vg-1 vg-2 vg-3 vg-4 vt-1 vt-2 vt-3 vt-4
