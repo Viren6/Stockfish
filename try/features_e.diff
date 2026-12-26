@@ -18,7 +18,7 @@ index 27b156bb6..e13ab2a8f 100644
  
  #if defined(__clang__)
 diff --git a/src/nnue/features/full_threats.cpp b/src/nnue/features/full_threats.cpp
-index 1b672a549..827b116a2 100644
+index 1b672a549..d936d3e18 100644
 --- a/src/nnue/features/full_threats.cpp
 +++ b/src/nnue/features/full_threats.cpp
 @@ -37,6 +37,8 @@ struct alignas(64) ThreatLUTs {
@@ -53,7 +53,7 @@ index 1b672a549..827b116a2 100644
          }
  
          offsets[pt] = offset;
-@@ -101,41 +108,129 @@ constexpr auto init_threat_luts() {
+@@ -101,41 +108,135 @@ constexpr auto init_threat_luts() {
  
  constexpr ThreatLUTs threat_luts = init_threat_luts();
  
@@ -93,10 +93,15 @@ index 1b672a549..827b116a2 100644
 +
 +            if (first[0] == FullThreats::Dimensions)
 +                continue;
-+
+ 
+-    const u8 swap              = 8 * perspective;
+-    unsigned attacker_oriented = attacker ^ swap;
+-    unsigned attacked_oriented = attacked ^ swap;
 +            // 0: never, 1: if it goes downwards, 2: always
 +            const int listed = !mutual ? 2 : enemy ? 2 * (us == WHITE) : 1;
-+
+ 
+-    return threat_luts.lut1[attacker_oriented][attacked_oriented][from_oriented < to_oriented]
+-         + threat_luts.lut2[type_of(attacker)][from_oriented][to_oriented];
 +            // Half of the features of two pieces have the attacker on the files a to d
 +            tables.pieces[attacked * PIECE_NB + attacker] = 4 * (4 * (first[0] / 2) + us) + listed;
 +        }
@@ -118,10 +123,7 @@ index 1b672a549..827b116a2 100644
 +                      u16(4 * (4 * threat + 2 * (half ^ (threat & 1))) + (from > to));
 +                }
 +        }
- 
--    const u8 swap              = 8 * perspective;
--    unsigned attacker_oriented = attacker ^ swap;
--    unsigned attacked_oriented = attacked ^ swap;
++
 +    return tables;
 +}();
 +
@@ -130,9 +132,7 @@ index 1b672a549..827b116a2 100644
 +static u32 row_number(DirtyThreat threat) {
 +    static_assert(DirtyThreat::ThreatenedSqOffset == 0 && DirtyThreat::PcSqOffset == 6
 +                  && DirtyThreat::PcOffset == 12 && DirtyThreat::ThreatenedPcOffset == 16);
- 
--    return threat_luts.lut1[attacker_oriented][attacked_oriented][from_oriented < to_oriented]
--         + threat_luts.lut2[type_of(attacker)][from_oriented][to_oriented];
++
 +    const u32 raw  = threat.raw();
 +    const u32 turn = (raw >> 15 & 1) * (56 << 6 | 56);
 +
@@ -146,31 +146,37 @@ index 1b672a549..827b116a2 100644
 +std::vector<u16> FullThreats::features_of_rows() {
 +    std::vector<u16> features(Dimensions);
 +
-+    // Whatever the 20 bits of the pieces and squares of a threat can be
-+    for (u32 raw = 0; raw < 1 << 20; ++raw)
-+    {
-+        const DirtyThreat threat(raw);
-+        const Piece       attacker = threat.pc(), attacked = threat.threatened_pc();
-+        const Square      from = threat.pc_sq(), to = threat.threatened_sq();
-+        const PieceType   pt = type_of(attacker);
++    for (Piece attacker : AllPieces)
++        for (Piece attacked : AllPieces)
++        {
++            const PieceType pt = type_of(attacker);
++            if (map[pt - 1][type_of(attacked) - 1] < 0)
++                continue;
 +
-+        if (!row_luts.pieces[raw >> 12] || (pt == PAWN && (from < SQ_A2 || from > SQ_H7))
-+            || !(Attacks::attacks_bb(pt, from, color_of(attacker)) & to))
-+            continue;
- 
--void FullThreats::append_active_indices(Color perspective, const Position& pos, IndexList& active) {
--    const Square   ksq                = pos.square<KING>(perspective);
-+        // Of two mutual threats one is a feature, the rows of both belong to it
-+        IndexType feature = feature_index(attacker, from, to, attacked);
-+        if (feature >= Dimensions)
-+            feature = feature_index(attacked, to, from, attacker);
++            for (Square from = SQ_A1; from <= SQ_H8; ++from)
++            {
++                if (pt == PAWN && (from < SQ_A2 || from > SQ_H7))
++                    continue;
 +
-+        features[row_number(threat) / 4] = u16(feature);
-+    }
++                Bitboard attacks = Attacks::attacks_bb(pt, from, color_of(attacker));
++                while (attacks)
++                {
++                    const Square    to      = pop_lsb(attacks);
++                    const IndexType row     = row_number({attacker, attacked, from, to, true}) / 4;
++                    const IndexType feature = feature_index(attacker, from, to, attacked);
++
++                    // Of two mutual threats one is a feature, the rows of both belong to it
++                    features[row] = u16(
++                      feature < Dimensions ? feature : feature_index(attacked, to, from, attacker));
++                }
++            }
++        }
 +
 +    return features;
 +}
-+
+ 
+-void FullThreats::append_active_indices(Color perspective, const Position& pos, IndexList& active) {
+-    const Square   ksq                = pos.square<KING>(perspective);
 +void FullThreats::list_active_rows(Color                   perspective,
 +                                   const Position&         pos,
 +                                   const ThreatWeightType* weights,
@@ -203,7 +209,7 @@ index 1b672a549..827b116a2 100644
          }
      };
  
-@@ -158,94 +253,27 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos,
+@@ -158,94 +259,27 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos,
                  Bitboard attacks = Attacks::attacks_bb(pt, from, occupied) & targets;
                  while (attacks)
                  {
