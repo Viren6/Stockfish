@@ -1,0 +1,380 @@
+diff --git a/src/position.cpp b/src/position.cpp
+index ea0bd4f5b..0b4243c7a 100644
+--- a/src/position.cpp
++++ b/src/position.cpp
+@@ -30,6 +30,7 @@
+ #include <memory>
+ #include <sstream>
+ #include <string_view>
++#include <utility>
+ 
+ #include "bitboard.h"
+ #include "history.h"
+@@ -56,7 +57,7 @@ namespace Zobrist {
+ constexpr Key side = 1ULL;
+ 
+ // No combination of ep and castling key components may cancel, so that a
+-// matching piecePlacement and Zobrist key guarantee a unique position.
++// matching piece placement and Zobrist key guarantee a unique position.
+ static_assert(
+   [] {
+       for (int a = 0; a < CASTLING_RIGHT_NB; ++a)
+@@ -73,7 +74,7 @@ static_assert(
+                   }
+       return true;
+   }(),
+-  "Zobrist ep/castling keys must not cancel: matching piecePlacement "
++  "Zobrist ep/castling keys must not cancel: matching piece placement "
+   "and key guarantee a unique position");
+ 
+ // the least significant bit is reserved for the side to move
+@@ -99,28 +100,6 @@ constexpr std::string_view PieceToChar(" PNBRQK  pnbrqk");
+ static constexpr Piece Pieces[] = {W_PAWN, W_KNIGHT, W_BISHOP, W_ROOK, W_QUEEN, W_KING,
+                                    B_PAWN, B_KNIGHT, B_BISHOP, B_ROOK, B_QUEEN, B_KING};
+ 
+-// Pack pieces into nibbles: lower half of the board to even nibbles, upper half to odd nibbles
+-inline std::array<u8, 32> pack_pieces(const std::array<Piece, SQUARE_NB>& arr) {
+-    std::array<u8, 32> p;
+-    for (int k = 0; k < 32; k += 8)
+-    {
+-        u64 a, b;
+-        memcpy(&a, &arr[k], 8);
+-        memcpy(&b, &arr[k + 32], 8);
+-        a |= b << 4;
+-        memcpy(&p[k], &a, 8);
+-    }
+-    return p;
+-}
+-
+-inline void swap_nibble(std::array<u8, 32>& p, Square s1, Square s2) {
+-    int i1 = int(s1) & 31, sh1 = (int(s1) & 0x20) >> 3;
+-    int i2 = int(s2) & 31, sh2 = (int(s2) & 0x20) >> 3;
+-    int swap = ((p[i1] >> sh1) ^ (p[i2] >> sh2)) & 0xF;
+-    p[i1] ^= swap << sh1;
+-    p[i2] ^= swap << sh2;
+-}
+-
+ }  // namespace
+ 
+ 
+@@ -642,8 +621,6 @@ void Position::set_state() const {
+ 
+     st->key ^= Zobrist::castling[st->castlingRights];
+     st->materialKey = compute_material_key();
+-
+-    st->piecePlacement = pack_pieces(board);
+ }
+ 
+ Key Position::compute_material_key() const {
+@@ -931,6 +908,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+     assert(captured == NO_PIECE || color_of(captured) == (m.type_of() != CASTLING ? them : us));
+     assert(type_of(captured) != KING);
+ 
++    // The moving side leaves this placement of its pieces
++    st->leftPlacements |= placement_bit(st->nonPawnKey[us]);
++
+     if (m.type_of() == CASTLING)
+     {
+         assert(pc == make_piece(us, KING));
+@@ -984,8 +964,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+           Zobrist::material(captured, pieceCount[captured] - (m.type_of() != EN_PASSANT));
+ 
+         // Reset rule 50 counter
+-        st->rule50    = 0;
+-        st->repWindow = 0;
++        st->rule50         = 0;
++        st->repWindow      = 0;
++        st->leftPlacements = 0;
+     }
+     else
+         dp.remove_sq = SQ_NONE;
+@@ -1063,8 +1044,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+         st->pawnKey ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
+ 
+         // Reset rule 50 draw counter
+-        st->rule50    = 0;
+-        st->repWindow = 0;
++        st->rule50         = 0;
++        st->repWindow      = 0;
++        st->leftPlacements = 0;
+     }
+ 
+     else
+@@ -1118,21 +1100,22 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+     // Update king attacks used for fast check detection
+     set_extra_bitboards();
+ 
+-    st->piecePlacement = pack_pieces(board);
++    st->move = m;
+ 
+     // Calculate the repetition info. It is the ply distance from the previous
+     // occurrence of the same position, negative in the 3-fold case, or zero
+     // if the position was not repeated.
+     st->repetition = 0;
+-    for (int i = 4; i <= st->repWindow; i += 2)
+-    {
+-        StateInfo* stp = &stateInfos[(stateIdx - i) & (MAX_HIST - 1)];
+-        if (stp->key == st->key && stp->piecePlacement == st->piecePlacement)
++    if (may_repeat())
++        for (int i = 4; i <= st->repWindow; i += 2)
+         {
+-            st->repetition = stp->repetition ? -i : i;
+-            break;
++            StateInfo* stp = &stateInfos[(stateIdx - i) & (MAX_HIST - 1)];
++            if (stp->key == st->key && same_placement(i))
++            {
++                st->repetition = stp->repetition ? -i : i;
++                break;
++            }
+         }
+-    }
+ 
+     assert(pos_is_ok());
+ 
+@@ -1512,6 +1495,27 @@ Key Position::prefetch_key(Move m) const {
+     return adjust_key50<true>(k);
+ }
+ 
++// Returns the exact key of the position after a move. Moves that also change castling rights, set
++// an en passant square or are not normal ones are rare, so they are simply made and taken back.
++Key Position::key_after(Move m) {
++    const Square from       = m.from_sq();
++    const Square to         = m.to_sq();
++    const bool   doublePush = type_of(piece_on(from)) == PAWN && (int(to) ^ int(from)) == 16;
++
++    if (m.type_of() != NORMAL || doublePush
++        || (st->castlingRights & (castlingRightsMask[from] | castlingRightsMask[to])))
++    {
++        do_move(m);
++        const Key k = key();
++        undo_move(m);
++        return k;
++    }
++
++    const Key ep = st->epSquare != SQ_NONE ? Zobrist::enpassant[file_of(st->epSquare)] : 0;
++
++    return prefetch_key(m) ^ ep;
++}
++
+ // Helper used to do/undo a castling move. This is a bit
+ // tricky in Chess960 where from/to squares can overlap.
+ template<bool Do>
+@@ -1558,8 +1562,6 @@ void Position::do_null_move() {
+ 
+     // Remaining fields are recomputed, invalidated or overwritten below.
+     std::memcpy(st, previousSt, offsetof(StateInfo, blockersForKing));
+-    st->piecePlacement = previousSt->piecePlacement;
+-
+ 
+     if (st->epSquare != SQ_NONE)
+     {
+@@ -1569,7 +1571,8 @@ void Position::do_null_move() {
+ 
+     st->key ^= Zobrist::side;
+ 
+-    st->repWindow = 0;
++    st->repWindow      = 0;
++    st->leftPlacements = 0;
+ 
+     st->capturedPiece = NO_PIECE;
+ 
+@@ -1725,10 +1728,42 @@ bool Position::has_repeated() const {
+     return false;
+ }
+ 
++// Tests whether the pieces stood the same way the given number of plies ago. If two squares are
++// given, their contents are swapped before the comparison. This is only called when the keys
++// match, which is rare, so the moves are taken back on a copy of the board instead of storing the
++// placement in every state. No capture, pawn move or null move can be among them. After castling
++// the castling rights differ, so it is not the same position.
++bool Position::same_placement(int plies, Square s1, Square s2) const {
++
++    assert(plies <= st->repWindow);
++
++    std::array<Piece, SQUARE_NB> past = board;
++
++    for (int i = 0; i < plies; ++i)
++    {
++        const Move m = stateInfos[(stateIdx - i) & (MAX_HIST - 1)].move;
++
++        if (m.type_of() == CASTLING)
++            return false;
++
++        assert(m.type_of() == NORMAL && past[m.from_sq()] == NO_PIECE);
++
++        past[m.from_sq()] = past[m.to_sq()];
++        past[m.to_sq()]   = NO_PIECE;
++    }
++
++    std::swap(past[s1], past[s2]);
++
++    return past == board;
++}
+ 
+ // Tests if the position has a move which draws by repetition.
+ // This function accurately matches the outcome of is_draw() over all legal moves.
+ bool Position::upcoming_repetition(int ply) const {
++
++    if (!may_repeat())
++        return false;
++
+     Key originalKey = st->key;
+     Key other       = originalKey ^ stateInfos[(stateIdx - 1) & (MAX_HIST - 1)].key ^ Zobrist::side;
+ 
+@@ -1757,18 +1792,12 @@ bool Position::upcoming_repetition(int ply) const {
+                 Square s2   = move.to_sq();
+ 
+                 // The path must be clear of pieces for a move to be legal.
+-                if (!((between_bb(s1, s2) ^ s2) & pieces()))
++                if (!((between_bb(s1, s2) ^ s2) & pieces()) && same_placement(i, s1, s2))
+                 {
+-                    auto b = st->piecePlacement;
+-                    swap_nibble(b, s1, s2);
+-
+-                    if (b == stp->piecePlacement)
+-                    {
+-                        // For nodes before or at the root, check that the move is a
+-                        // repetition rather than a move to the current position.
+-                        if (ply > i || stp->repetition)
+-                            return true;
+-                    }
++                    // For nodes before or at the root, check that the move is a
++                    // repetition rather than a move to the current position.
++                    if (ply > i || stp->repetition)
++                        return true;
+                 }
+ 
+                 break;
+diff --git a/src/position.h b/src/position.h
+index 3394b58f0..754025579 100644
+--- a/src/position.h
++++ b/src/position.h
+@@ -41,31 +41,36 @@ struct SharedHistories;
+ // its previous state when we retract a move. Whenever a move is made on the
+ // board (by calling Position::do_move), a StateInfo object must be passed.
+ 
+-struct StateInfo {
++struct alignas(64) StateInfo {
+ 
+-    // Copied when making a move
++    // First cache line: copied when making a move
+     Key    materialKey;
+     Key    pawnKey;
+     Key    minorPieceKey;
+     Key    nonPawnKey[COLOR_NB];
+     Value  nonPawnMaterial[COLOR_NB];
+-    int    castlingRights;
++    u64    leftPlacements;  // see may_repeat()
+     int    rule50;
+     u16    repWindow;
++    u8     castlingRights;
+     Square epSquare;
+ 
+     // Not copied when making a move (will be recomputed anyhow)
+-    Key                key;
+-    Bitboard           checkersBB;
+-    Bitboard           blockersForKing[COLOR_NB];
+-    Bitboard           pinners[COLOR_NB];
+-    Bitboard           checkSquares[PIECE_TYPE_NB];
+-    Bitboard           threats[PIECE_TYPE_NB];
+-    Piece              capturedPiece;
+-    int                repetition;
+-    std::array<u8, 32> piecePlacement;
++    Key      key;
++    Bitboard checkersBB;
++    Piece    capturedPiece;
++    Move     move;  // the move that led to this state, unless it was a null move
++    int      repetition;
++    Bitboard blockersForKing[COLOR_NB];
++    Bitboard pinners[COLOR_NB];
++
++    // Third and fourth cache line
++    alignas(64) Bitboard checkSquares[PIECE_TYPE_NB];
++    Bitboard threats[PIECE_TYPE_NB];
+ };
+ 
++static_assert(sizeof(StateInfo) == 256 && offsetof(StateInfo, key) == 64);
++
+ // This error should be used whenever a position is suspected to be unsupported
+ // by the engine. In particular positions that may cause hard errors like segmentation fault.
+ struct PositionSetError: std::runtime_error {
+@@ -145,6 +150,7 @@ class Position {
+     // Accessing hash keys
+     Key key() const;
+     Key prefetch_key(Move m) const;
++    Key key_after(Move m);
+     Key material_key() const;
+     Key pawn_key() const;
+     Key minor_piece_key() const;
+@@ -184,6 +190,8 @@ class Position {
+     void compute_threats() const;
+ 
+     // Other helpers
++    bool may_repeat() const;
++    bool same_placement(int plies, Square s1 = SQ_A1, Square s2 = SQ_A1) const;
+     template<bool PutPiece, bool ComputeRay = true, class NoRaysContaining = std::nullptr_t>
+     void update_piece_threats(Piece               pc,
+                               Square              s,
+@@ -201,21 +209,23 @@ class Position {
+     template<bool AfterMove = false>
+     Key adjust_key50(Key k) const;
+ 
+-    // Data members
+-    std::array<Piece, SQUARE_NB>        board;
++    static constexpr u64 placement_bit(Key nonPawnKey) { return u64(1) << (nonPawnKey >> 58); }
++
++    // Data members. All that is needed in every node lies in the first four cache lines.
++    alignas(64) std::array<Piece, SQUARE_NB> board;
+     std::array<Bitboard, PIECE_TYPE_NB> byTypeBB;
+     std::array<Bitboard, COLOR_NB>      byColorBB;
+ 
+-    int        pieceCount[PIECE_NB];
+-    int        castlingRightsMask[SQUARE_NB];
+-    Square     castlingRookSquare[CASTLING_RIGHT_NB];
+-    Bitboard   castlingPath[CASTLING_RIGHT_NB];
++    StateInfo* st;
+     int        gamePly;
++    u16        stateIdx;
+     Color      sideToMove;
+     bool       chess960;
++    u8         pieceCount[PIECE_NB];
++    Square     castlingRookSquare[CASTLING_RIGHT_NB];
++    u8         castlingRightsMask[SQUARE_NB];
++    Bitboard   castlingPath[CASTLING_RIGHT_NB];
+     Dirties    scratchDirties;
+-    u16        stateIdx;
+-    StateInfo* st;
+     StateInfo  stateInfos[MAX_HIST];
+ };
+ 
+@@ -317,6 +327,14 @@ inline Key Position::adjust_key50(Key k) const {
+     return st->rule50 < 14 - AfterMove ? k : k ^ make_key((st->rule50 - (14 - AfterMove)) / 8) << 1;
+ }
+ 
++// A position can only repeat, or be one move away from it, if the pieces of the side that has just
++// moved stand as they did before one of its earlier moves. The placements that both sides have left
++// since the last irreversible move are kept as a set with one bit for each, so this test has no
++// false negatives, and it is nearly always enough.
++inline bool Position::may_repeat() const {
++    return st->leftPlacements & placement_bit(st->nonPawnKey[~sideToMove]);
++}
++
+ inline Key Position::pawn_key() const { return st->pawnKey ^ sideToMove; }
+ 
+ inline Key Position::material_key() const { return st->materialKey; }
+diff --git a/src/search.cpp b/src/search.cpp
+index b62348390..fe9806ef0 100644
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -1019,10 +1019,8 @@ Value Search::Worker::search(
+                 if (depth >= 7 && ttData.move && pos.legal(ttData.move)
+                     && !is_decisive(ttData.value))
+                 {
+-                    pos.do_move(ttData.move);
+-                    Key nextPosKey                             = pos.key();
++                    Key nextPosKey                             = pos.key_after(ttData.move);
+                     auto [ttHitNext, ttDataNext, ttWriterNext] = tt.probe(nextPosKey);
+-                    pos.undo_move(ttData.move);
+ 
+                     // Check that the ttValue after the tt move would also trigger a cutoff
+                     if (!is_valid(ttDataNext.value))
