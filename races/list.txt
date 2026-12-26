@@ -1,8 +1,8 @@
-transform - ubuntu-24.04
-transform - ubuntu-24.04
-transform - ubuntu-24.04-arm
-transform - ubuntu-24.04-arm
-neon - ubuntu-24.04-arm
-neon - ubuntu-24.04-arm
-oneplace - ubuntu-24.04
-oneplace - ubuntu-24.04-arm
+pO - ubuntu-24.04
+pO - ubuntu-24.04
+pO - ubuntu-24.04
+pickold pO ubuntu-24.04
+pickold pO ubuntu-24.04
+pickold pO ubuntu-24.04
+pO pL ubuntu-24.04
+pO pL ubuntu-24.04
