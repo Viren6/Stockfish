@@ -1,3 +1,10 @@
-first_layer - macos-15
-first_layer - macos-15
-first_layer - macos-15
+picker_c - ubuntu-24.04
+picker_c - ubuntu-24.04
+picker_c - ubuntu-24.04
+picker_c - ubuntu-24.04-arm
+pcgen picker_c ubuntu-24.04
+pcgen picker_c ubuntu-24.04
+pcgen picker_c ubuntu-24.04-arm
+pckeys pcgen ubuntu-24.04
+pckeys pcgen ubuntu-24.04
+pckeys pcgen ubuntu-24.04-arm
