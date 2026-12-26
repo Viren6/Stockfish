@@ -1,9 +1,8 @@
-fetchboth rows ubuntu-24.04
-fetchboth rows ubuntu-24.04
-fetchboth rows ubuntu-24.04-arm
-fetchboth rows ubuntu-24.04-arm
-row_order accumulator ubuntu-24.04
-row_order accumulator ubuntu-24.04
-row_order accumulator ubuntu-24.04-arm
-threats - ubuntu-24.04
-threats - ubuntu-24.04
+threats_on_demand - ubuntu-24.04
+threats_on_demand - ubuntu-24.04
+threats_on_demand - ubuntu-24.04
+threats_on_demand - ubuntu-24.04
+arm_first_layer - ubuntu-24.04-arm
+arm_first_layer - ubuntu-24.04-arm
+arm_first_layer - ubuntu-24.04-arm
+arm_first_layer - macos-15
