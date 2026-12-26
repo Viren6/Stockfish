@@ -1,8 +1,6 @@
-picker1fill - ubuntu-24.04
-picker1fill - ubuntu-24.04
-picker1fill - ubuntu-24.04
-picker1fill - ubuntu-24.04
-picker1block - ubuntu-24.04
-picker1block - ubuntu-24.04
-picker1block - ubuntu-24.04
-picker1block - ubuntu-24.04
+picker - ubuntu-24.04
+picker - ubuntu-24.04
+picker - ubuntu-24.04
+picker - ubuntu-24.04
+picker - ubuntu-24.04-arm
+picker - ubuntu-24.04-arm
