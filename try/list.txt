@@ -1,7 +1,2 @@
-rowsA 2753196 all
-rowsB 2753196 all
-rowsD 2753196 all
-rowsE 2753196 all
-rowsF 2753196 all
-rowsG 2753196 all
-rowsH 2753196 all
+rows1 2753196 all
+rows2 2753196 all
