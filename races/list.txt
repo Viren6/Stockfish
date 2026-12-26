@@ -1,6 +1,3 @@
-picker - ubuntu-24.04
-picker - ubuntu-24.04
-picker - ubuntu-24.04
-picker - ubuntu-24.04
-picker - ubuntu-24.04-arm
-picker - ubuntu-24.04-arm
+first_layer - macos-15
+first_layer - macos-15
+first_layer - macos-15
