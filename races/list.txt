@@ -1,5 +1,8 @@
-layers - ubuntu-24.04-arm
-layers - ubuntu-24.04-arm
-layers - ubuntu-24.04-arm
-transform_addresses - ubuntu-24.04-arm
-transform_addresses - ubuntu-24.04-arm
+picker1fill - ubuntu-24.04
+picker1fill - ubuntu-24.04
+picker1fill - ubuntu-24.04
+picker1fill - ubuntu-24.04
+picker1block - ubuntu-24.04
+picker1block - ubuntu-24.04
+picker1block - ubuntu-24.04
+picker1block - ubuntu-24.04
