@@ -14,6 +14,25 @@ index e116029d5..67e20112b 100644
  
  #if defined(ARCH)
          // A universal binary holds several architectures, which store the network differently.
+diff --git a/src/misc.h b/src/misc.h
+index 27b156bb6..e13ab2a8f 100644
+--- a/src/misc.h
++++ b/src/misc.h
+@@ -530,11 +530,14 @@ void move_to_front(std::vector<T>& vec, Predicate pred) {
+ 
+ #if defined(__GNUC__)
+     #define sf_always_inline inline __attribute__((always_inline))
++    #define sf_never_inline __attribute__((noinline))
+ #elif defined(_MSC_VER)
+     #define sf_always_inline __forceinline
++    #define sf_never_inline __declspec(noinline)
+ #else
+     // plain inline for other compilers
+     #define sf_always_inline inline
++    #define sf_never_inline
+ #endif
+ 
+ #if defined(__clang__)
 diff --git a/src/nnue/features/full_threats.cpp b/src/nnue/features/full_threats.cpp
 index 1b672a549..254b96e57 100644
 --- a/src/nnue/features/full_threats.cpp
@@ -541,7 +560,7 @@ index 81c26334a..c51dda384 100644
                     AccumulatorStack&  accumulatorStack,
                     AccumulatorCaches& cache) const;
 diff --git a/src/nnue/nnue_accumulator.cpp b/src/nnue/nnue_accumulator.cpp
-index 36208a313..22ffc0017 100644
+index 36208a313..d80412f89 100644
 --- a/src/nnue/nnue_accumulator.cpp
 +++ b/src/nnue/nnue_accumulator.cpp
 @@ -22,7 +22,6 @@
@@ -571,7 +590,7 @@ index 36208a313..22ffc0017 100644
  template<int sign>
  sf_always_inline Tile apply_feature_single(IndexType j, Tile acc, const i8* data) {
      static_assert(sign == +1 || sign == -1);
-@@ -341,84 +328,57 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
+@@ -341,52 +328,48 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
  
  sf_always_inline void increment_index(IndexType& j) { j += Tiling::TileHeight; }
  
@@ -613,26 +632,12 @@ index 36208a313..22ffc0017 100644
      #endif
 +}
  
-+    #if !defined(USE_PAIRED_WIDENING_ADD) && !defined(USE_EVEN_ODD_WIDENING)
++    #if !defined(USE_PAIRED_WIDENING_ADD)
  template<int sign>
  sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile acc, const i8* data) {
      static_assert(sign == +1 || sign == -1);
      [[maybe_unused]] auto* column = reinterpret_cast<const vec_i8_t*>(data);
 -    #ifdef USE_NEON
--    UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
--    {
--        if constexpr (sign == +1)
--        {
--            acc[k]     = vaddw_s8(acc[k], vget_low_s8(column[k / 2]));
--            acc[k + 1] = vaddw_high_s8(acc[k + 1], column[k / 2]);
--        }
--        else
--        {
--            acc[k]     = vsubw_s8(acc[k], vget_low_s8(column[k / 2]));
--            acc[k + 1] = vsubw_high_s8(acc[k + 1], column[k / 2]);
--        }
--    }
--    #elif defined(USE_LSX) && !defined(USE_LASX)
 +        #ifdef USE_NEON
 +    // One address for the whole tile instead of an index for each vector, so that the weights can
 +    // be loaded two vectors at a time
@@ -643,19 +648,26 @@ index 36208a313..22ffc0017 100644
 +        opt_barrier(weights);  // both halves are used, and GCC would load the lower one again
          if constexpr (sign == +1)
          {
--            const __m128i weight = __lsx_vld(reinterpret_cast<const void*>(&column[k]), 0);
--            acc[k]               = vec_add_16(acc[k], __lsx_vsllwil_h_b(weight, 0));
--            acc[k + 1]           = vec_add_16(acc[k + 1], __lsx_vexth_h_b(weight));
+-            acc[k]     = vaddw_s8(acc[k], vget_low_s8(column[k / 2]));
+-            acc[k + 1] = vaddw_high_s8(acc[k + 1], column[k / 2]);
 +            acc[k]     = vaddw_s8(acc[k], vget_low_s8(weights));
 +            acc[k + 1] = vaddw_high_s8(acc[k + 1], weights);
          }
          else
          {
--            const __m128i weight = __lsx_vld(reinterpret_cast<const void*>(&column[k]), 0);
--            acc[k]               = vec_sub_16(acc[k], __lsx_vsllwil_h_b(weight, 0));
--            acc[k + 1]           = vec_sub_16(acc[k + 1], __lsx_vexth_h_b(weight));
+-            acc[k]     = vsubw_s8(acc[k], vget_low_s8(column[k / 2]));
+-            acc[k + 1] = vsubw_high_s8(acc[k + 1], column[k / 2]);
 +            acc[k]     = vsubw_s8(acc[k], vget_low_s8(weights));
 +            acc[k + 1] = vsubw_high_s8(acc[k + 1], weights);
+         }
+     }
+-    #elif defined(USE_LSX) && !defined(USE_LASX)
++        #elif defined(USE_LSX) && !defined(USE_LASX)
+     UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
+     {
+         if constexpr (sign == +1)
+@@ -402,23 +385,16 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
+             acc[k + 1]           = vec_sub_16(acc[k + 1], __lsx_vexth_h_b(weight));
          }
      }
 -    #elif defined(USE_PAIRED_WIDENING_ADD) \
@@ -683,7 +695,7 @@ index 36208a313..22ffc0017 100644
          if constexpr (sign == +1)
          {
              acc[k]     = vec_add_16(acc[k], lo);
-@@ -430,262 +390,146 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
+@@ -430,65 +406,13 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
              acc[k + 1] = vec_sub_16(acc[k + 1], hi);
          }
      }
@@ -695,53 +707,20 @@ index 36208a313..22ffc0017 100644
          else
              acc[k] = vec_sub_16(acc[k], vec_convert_8_16(column[k]));
 -    #endif
-+        #endif
-     return acc;
- }
- 
+-    return acc;
+-}
+-
 -    #if defined(USE_PAIRED_WIDENING_ADD)
-+    #endif
- 
+-
 -template<int sign>
 -sf_always_inline Tile apply_feature_pair(Tile acc, const i8* data0, const i8* data1) {
 -    static_assert(sign == +1 || sign == -1);
-+#endif
-+
-+constexpr int MaxRows = RowLists::MaxRows;
-+
-+static_assert(MaxRows
-+              == PSQFeatureSet::MaxActiveDimensions + ThreatFeatureSet::MaxActiveDimensions);
-+static_assert(RowLists::RowSize == Dimensions);
-+
-+#if defined(USE_PAIRED_WIDENING_ADD)
-+
-+// The signs of row i and row i + 1 are at MaxRows - removed + i, where removed is the number of rows
-+// to subtract, which come first. One byte for each, and both twice: then the load alone spreads
-+// them over a vector.
-+alignas(CacheLineSize) constexpr auto RowSigns = [] {
-+    std::array<i32, 2 * MaxRows + 1> signs{};
-+    for (int i = 0; i < int(signs.size()); ++i)
-+        signs[i] = i + 1 < MaxRows ? -1 : i < MaxRows ? 0x01FF01FF : 0x01010101;
-+    return signs;
-+}();
-+
-+// Weights of zero, stored like all others. Makes the number of rows even.
-+alignas(CacheLineSize) constexpr auto ZeroRow = [] {
-+    std::array<i8, Dimensions> row{};
-+    for (auto& weight : row)
-+        weight = -128;
-+    return row;
-+}();
-+
-+// Adds two rows with their signs, one unpack and one maddubs for each half. maddubs wants one
-+// unsigned operand, so the weights are stored with an offset of 128.
-+sf_always_inline Tile apply_row_pair(Tile acc, const i8* row0, const i8* row1, vec_t signs) {
-     static_assert(Tiling::NumRegs % 2 == 0);
+-    static_assert(Tiling::NumRegs % 2 == 0);
 -    prefetch_next_tile(data0);
 -    prefetch_next_tile(data1);
 -    const vec_t ones = vec_set_8(1);
-     UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
-     {
+-    UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
+-    {
 -        const vec_t w0 = vec_load(reinterpret_cast<const vec_t*>(data0) + k / 2);
 -        const vec_t w1 = vec_load(reinterpret_cast<const vec_t*>(data1) + k / 2);
 -        const vec_t lo = vec_maddubs_16(ones, vec_unpacklo_8(w0, w1));
@@ -756,17 +735,10 @@ index 36208a313..22ffc0017 100644
 -            acc[k]     = vec_sub_16(acc[k], lo);
 -            acc[k + 1] = vec_sub_16(acc[k + 1], hi);
 -        }
-+        vec_t w0 = vec_load(reinterpret_cast<const vec_t*>(row0) + k / 2);
-+        vec_t w1 = vec_load(reinterpret_cast<const vec_t*>(row1) + k / 2);
-+        // Both are used twice, and GCC before version 14 would load one of them again
-+        opt_barrier(w0);
-+        opt_barrier(w1);
-+        acc[k]     = vec_add_16(acc[k], vec_maddubs_16(vec_unpacklo_8(w0, w1), signs));
-+        acc[k + 1] = vec_add_16(acc[k + 1], vec_maddubs_16(vec_unpackhi_8(w0, w1), signs));
-     }
-     return acc;
- }
- 
+-    }
+-    return acc;
+-}
+-
 -// acc += add - sub in one maddubs per half. Bias both rows to u8 so maddubs' unsigned
 -// operand is valid; the bias cancels and |add - sub| <= 255 can't saturate.
 -sf_always_inline Tile apply_feature_diff(Tile acc, const i8* add, const i8* sub) {
@@ -779,30 +751,21 @@ index 36208a313..22ffc0017 100644
 -            #pragma clang loop unroll(full)
 -        #elif defined(__GNUC__)
 -            #pragma GCC unroll(Tiling::NumRegs / 2)
--        #endif
+         #endif
 -    for (IndexType k = 0; k < Tiling::NumRegs; k += 2)
-+#elif defined(USE_EVEN_ODD_WIDENING)
-+
-+// acc += added - removed
-+sf_always_inline Tile apply_row_pair(Tile acc, const i8* removed, const i8* added) {
-+    UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
-     {
+-    {
 -        const vec_t ua = vec_xor(vec_load(reinterpret_cast<const vec_t*>(add) + k / 2), bias);
 -        const vec_t us = vec_xor(vec_load(reinterpret_cast<const vec_t*>(sub) + k / 2), bias);
 -        acc[k]         = vec_add_16(acc[k], vec_maddubs_16(vec_unpacklo_8(ua, us), signs));
 -        acc[k + 1]     = vec_add_16(acc[k + 1], vec_maddubs_16(vec_unpackhi_8(ua, us), signs));
-+        const vec_t w0 = vec_load(reinterpret_cast<const vec_t*>(removed) + k / 2);
-+        const vec_t w1 = vec_load(reinterpret_cast<const vec_t*>(added) + k / 2);
-+        acc[k]         = vec_add_16(acc[k], vec_subw_even(w1, w0));
-+        acc[k + 1]     = vec_add_16(acc[k + 1], vec_subw_odd(w1, w0));
-     }
+-    }
      return acc;
  }
  
--    #endif
--
--#endif
--
+@@ -496,196 +420,97 @@ sf_always_inline Tile apply_feature_diff(Tile acc, const i8* add, const i8* sub)
+ 
+ #endif
+ 
 -// The weight-table base already includes the tile offset.
 -template<int sign>
 -sf_always_inline Tile
@@ -818,7 +781,12 @@ index 36208a313..22ffc0017 100644
 -        acc = apply_feature_single<sign>(j, acc, &weights[usize(indices[i]) * Dimensions]);
 -    return acc;
 -}
--
++constexpr int MaxRows = RowLists::MaxRows;
++
++static_assert(MaxRows
++              == PSQFeatureSet::MaxActiveDimensions + ThreatFeatureSet::MaxActiveDimensions);
++static_assert(RowLists::RowSize == Dimensions);
+ 
 -// Applies one sign's psq and threat/pp rows. With paired widening, an odd row is held back
 -// in `odd` so it can be combined with the other sign's odd row.
 -template<int sign, typename PsqRows>
@@ -840,13 +808,34 @@ index 36208a313..22ffc0017 100644
 -    };
 -    odd   = nullptr;
 -    int i = 0;
--#if defined(USE_PAIRED_WIDENING_ADD)
+ #if defined(USE_PAIRED_WIDENING_ADD)
 -    for (; i + 1 < psqCount; i += 2)
 -        acc = apply_feature_pair<sign>(acc, psqRow(i), psqRow(i + 1));
--
+ 
 -    // Pair the odd psq row with the first threat/pp row of the same sign, if any.
 -    if (i < psqCount)
-+sf_always_inline Tile apply_single_row(Tile acc, const i8* row, vec_t sign) {
++// The signs of row i and row i + 1 are at MaxRows - removed + i, where removed is the number of rows
++// to subtract, which come first. One byte for each, and both twice: then the load alone spreads
++// them over a vector.
++alignas(CacheLineSize) constexpr auto RowSigns = [] {
++    std::array<i32, 2 * MaxRows + 1> signs{};
++    for (int i = 0; i < int(signs.size()); ++i)
++        signs[i] = i + 1 < MaxRows ? -1 : i < MaxRows ? 0x01FF01FF : 0x01010101;
++    return signs;
++}();
++
++// Weights of zero, stored like all others. Makes the number of rows even.
++alignas(CacheLineSize) constexpr auto ZeroRow = [] {
++    std::array<i8, Dimensions> row{};
++    for (auto& weight : row)
++        weight = -128;
++    return row;
++}();
++
++// Adds two rows with their signs, one unpack and one maddubs for each half. maddubs wants one
++// unsigned operand, so the weights are stored with an offset of 128.
++sf_always_inline Tile apply_row_pair(Tile acc, const i8* row0, const i8* row1, vec_t signs) {
++    static_assert(Tiling::NumRegs % 2 == 0);
 +    UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
      {
 -        if (thrCount == 0)
@@ -857,9 +846,13 @@ index 36208a313..22ffc0017 100644
 -        acc = apply_feature_pair<sign>(acc, psqRow(i), &thrWeights[usize(thr[0]) * Dimensions]);
 -        ++thr;
 -        --thrCount;
-+        const vec_t w = vec_load(reinterpret_cast<const vec_t*>(row) + k / 2);
-+        acc[k]        = vec_maddw_even(acc[k], w, sign);
-+        acc[k + 1]    = vec_maddw_odd(acc[k + 1], w, sign);
++        vec_t w0 = vec_load(reinterpret_cast<const vec_t*>(row0) + k / 2);
++        vec_t w1 = vec_load(reinterpret_cast<const vec_t*>(row1) + k / 2);
++        // Both are used twice, and GCC before version 14 would load one of them again
++        opt_barrier(w0);
++        opt_barrier(w1);
++        acc[k]     = vec_add_16(acc[k], vec_maddubs_16(vec_unpacklo_8(w0, w1), signs));
++        acc[k + 1] = vec_add_16(acc[k + 1], vec_maddubs_16(vec_unpackhi_8(w0, w1), signs));
      }
 -
 -    if (thrCount % 2 != 0)
@@ -897,7 +890,8 @@ index 36208a313..22ffc0017 100644
 -    acc = apply_features_but_odd<+1>(j, acc, added, nullptr, 0, ft, psqWeights, oddAdded);
 -    return apply_odd_features(j, acc, oddRemoved, oddAdded);
 -}
--
++#endif
+ 
 -template<int sign>
 -sf_always_inline Tile apply_threat_features(IndexType                          j,
 -                                            Tile                               acc,
@@ -905,7 +899,14 @@ index 36208a313..22ffc0017 100644
 -                                            const FeatureTransformer&          ft) {
 -    return apply_features<sign>(j, acc, list.begin(), list.ssize(), &ft.threatAndPpWeights[j]);
 -}
-+#endif
++// All changes of accumulators go through this one function: its code is large, and there is
++// nothing to gain from copies for the different kinds of updates, which would push each other and
++// the rest of the search out of the instruction cache.
++sf_never_inline void update_accumulator(const i16* from, i16* to, RowLists& lists) {
++    // First the rows to subtract, then those to add
++    const i8** rows    = lists.removed;
++    const int  removed = int(&lists.rows[MaxRows] - rows);
++    int        count   = int(lists.added - rows);
  
 -template<typename PsqRemoved, typename PsqAdded>
 -sf_always_inline Tile apply_combined_features(IndexType                          j,
@@ -923,14 +924,9 @@ index 36208a313..22ffc0017 100644
 -                                     psqBase, oddAdded);
 -    return apply_odd_features(j, acc, oddRemoved, oddAdded);
 -}
-+// All changes of accumulators go through this one function: its code is large, and there is
-+// nothing to gain from copies for the different kinds of updates, which would push each other and
-+// the rest of the search out of the instruction cache.
-+void update_accumulator(const i16* from, i16* to, RowLists& lists) {
-+    // First the rows to subtract, then those to add
-+    const i8** rows    = lists.removed;
-+    const int  removed = int(&lists.rows[MaxRows] - rows);
-+    int        count   = int(lists.added - rows);
++#if defined(USE_PAIRED_WIDENING_ADD)
++    rows[count] = ZeroRow.data();
++    count += count & 1;
  
 -template<int RemovedCount, int AddedCount>
 -void apply_combined(Color                              perspective,
@@ -955,18 +951,8 @@ index 36208a313..22ffc0017 100644
 -        removedWeights[i] = &psqWeights[usize(psqRemoved[i]) * Dimensions];
 -    for (int i = 0; i < AddedCount; ++i)
 -        addedWeights[i] = &psqWeights[usize(psqAdded[i]) * Dimensions];
-+#if defined(USE_PAIRED_WIDENING_ADD)
-+    rows[count] = ZeroRow.data();
-+    count += count & 1;
-+
 +    const i32*  signs  = &RowSigns[MaxRows - removed];
 +    const vec_t offset = vec_set_16(i16(128 * (2 * removed - count)));
-+#elif defined(USE_EVEN_ODD_WIDENING)
-+    // Every row to subtract goes with one to add, what is left over is multiplied by its sign
-+    const int   pairs  = std::min(removed, count - removed);
-+    const int   single = count - 2 * pairs;
-+    const i8**  rest   = rows + (removed > pairs ? pairs : 2 * pairs);
-+    const vec_t sign   = vec_set_8(removed > pairs ? -1 : 1);
 +#endif
  
      for (IndexType j = 0; j < Dimensions; increment_index(j))
@@ -989,11 +975,6 @@ index 36208a313..22ffc0017 100644
 +            prefetch_next_tile(rows[i + 1], j);
 +            acc = apply_row_pair(acc, rows[i] + j, rows[i + 1] + j, vec_broadcast_32(signs[i]));
 +        }
-+#elif defined(USE_EVEN_ODD_WIDENING)
-+        for (int i = 0; i < pairs; ++i)
-+            acc = apply_row_pair(acc, rows[i] + j, rows[removed + i] + j);
-+        for (int i = 0; i < single; ++i)
-+            acc = apply_single_row(acc, rest[i] + j, sign);
 +#else
 +        for (int i = 0; i < removed; ++i)
 +            acc = apply_feature_single<-1>(j, acc, rows[i] + j);
@@ -1049,7 +1030,7 @@ index 36208a313..22ffc0017 100644
  }
  
  template<bool Forward>
-@@ -699,44 +543,22 @@ void update_accumulator_incremental(Color                     perspective,
+@@ -699,44 +524,22 @@ void update_accumulator_incremental(Color                     perspective,
      assert(computed.computed[perspective]);
      assert(!target_state.computed[perspective]);
  
@@ -1074,14 +1055,7 @@ index 36208a313..22ffc0017 100644
 -    // Used solely for prefetching
 -    const auto* threatPpBase = &featureTransformer.threatAndPpWeights[0];
 -    IndexType   pfStride     = FeatureTransformer::OutputDimensions;
-+    RowLists lists;
-+    PSQFeatureSet::list_changed_rows(perspective, ksq, dirties.dirtyPiece, psqWeights, lists,
-+                                     !Forward);
-+    ThreatFeatureSet::list_changed_rows(perspective, ksq, dirties.dirtyThreats, thrWeights, lists,
-+                                        !Forward);
-+    PairFeatureSet::list_changed_rows(perspective, ksq, dirties.dirtyPawnPairs, thrWeights, lists,
-+                                      !Forward);
- 
+-
 -    if constexpr (Forward)
 -    {
 -        PSQFeatureSet::append_changed_indices(perspective, ksq, dirtyPiece, psqRemoved, psqAdded);
@@ -1100,7 +1074,14 @@ index 36208a313..22ffc0017 100644
 -        PairFeatureSet::append_changed_indices(perspective, ksq, dirtyPawnPairs, thrAdded,
 -                                               thrRemoved, threatPpBase, pfStride);
 -    }
--
++    RowLists lists;
++    PSQFeatureSet::list_changed_rows(perspective, ksq, dirties.dirtyPiece, psqWeights, lists,
++                                     !Forward);
++    ThreatFeatureSet::list_changed_rows(perspective, ksq, dirties.dirtyThreats, thrWeights, lists,
++                                        !Forward);
++    PairFeatureSet::list_changed_rows(perspective, ksq, dirties.dirtyPawnPairs, thrWeights, lists,
++                                      !Forward);
+ 
 -    apply_combined(perspective, featureTransformer, computed, target_state, psqAdded, psqRemoved,
 -                   thrAdded, thrRemoved, psqWeights);
 +    update_accumulator(computed.accumulation[perspective].data(),
@@ -1108,7 +1089,7 @@ index 36208a313..22ffc0017 100644
  
      target_state.computed[perspective] = true;
  }
-@@ -754,32 +576,22 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
+@@ -754,32 +557,22 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
      assert(!target_state.computed[WHITE]);
      assert(!target_state.computed[BLACK]);
  
@@ -1157,7 +1138,7 @@ index 36208a313..22ffc0017 100644
  
      target_state.computed[WHITE] = true;
      target_state.computed[BLACK] = true;
-@@ -888,38 +700,53 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
+@@ -888,38 +681,53 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
  #endif
  }
  
@@ -1231,7 +1212,7 @@ index 36208a313..22ffc0017 100644
  }
  
  void undo_dirty_piece(const DirtyPiece&             dirtyPiece,
-@@ -955,37 +782,21 @@ void update_accumulator_refresh_cache(Color                     perspective,
+@@ -955,37 +763,21 @@ void update_accumulator_refresh_cache(Color                     perspective,
                                        AccumulatorState&         accumulator,
                                        AccumulatorCaches&        cache) {
  
@@ -1280,7 +1261,7 @@ index 36208a313..22ffc0017 100644
  }
  
  }
-@@ -1037,71 +848,29 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
+@@ -1037,71 +829,29 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
      Bitboard previousPieceBB = pieceBB;
      undo_dirty_piece(dirtyPiece, previousPieces, previousPieceBB);
  
@@ -1396,7 +1377,7 @@ index 0db11279f..12990ad83 100644
          usize h = 0;
          hash_combine(h, fc_0.get_content_hash());
 diff --git a/src/nnue/nnue_common.h b/src/nnue/nnue_common.h
-index 88115b03f..2ffcdc12a 100644
+index 88115b03f..a50e89531 100644
 --- a/src/nnue/nnue_common.h
 +++ b/src/nnue/nnue_common.h
 @@ -93,16 +93,6 @@ constexpr usize MaxSimdWidth = 32;
@@ -1416,7 +1397,7 @@ index 88115b03f..2ffcdc12a 100644
  // Round n up to be a multiple of base
  template<typename IntType>
  constexpr IntType ceil_to_multiple(IntType n, IntType base) {
-@@ -147,6 +137,43 @@ inline void read_little_endian(std::istream& stream, IntType* out, usize count)
+@@ -147,6 +137,44 @@ inline void read_little_endian(std::istream& stream, IntType* out, usize count)
  }
  
  
@@ -1451,7 +1432,8 @@ index 88115b03f..2ffcdc12a 100644
 +        prefetch(r);
 +        prefetch(r + CacheLineSize);
 +#else
-+        prefetch<PrefetchRw::READ, PrefetchLoc::LOW>(r);
++        prefetch(r);
++        prefetch(r + CacheLineSize);
 +#endif
 +        return r;
 +    }
@@ -1461,7 +1443,7 @@ index 88115b03f..2ffcdc12a 100644
  
  #endif  // #ifndef NNUE_COMMON_H_INCLUDED
 diff --git a/src/nnue/nnue_feature_transformer.h b/src/nnue/nnue_feature_transformer.h
-index b8c064745..2fbb99b4e 100644
+index b8c064745..bb6fc82ae 100644
 --- a/src/nnue/nnue_feature_transformer.h
 +++ b/src/nnue/nnue_feature_transformer.h
 @@ -26,6 +26,7 @@
@@ -1472,17 +1454,7 @@ index b8c064745..2fbb99b4e 100644
  
  #include "../position.h"
  #include "../types.h"
-@@ -116,6 +117,9 @@ class FeatureTransformer {
- #endif
-     }();
- 
-+    static constexpr std::array<usize, 16> EvenOddOrder = {0, 8,  1, 9,  2, 10, 3, 11,
-+                                                           4, 12, 5, 13, 6, 14, 7, 15};
-+
-     static constexpr u32 combine_hash(std::initializer_list<u32> hashes) {
-         u32 hash = 0;
-         for (const auto component_hash : hashes)
-@@ -133,14 +137,25 @@ class FeatureTransformer {
+@@ -133,14 +134,21 @@ class FeatureTransformer {
               ^ (OutputDimensions * 2);
      }
  
@@ -1495,19 +1467,14 @@ index b8c064745..2fbb99b4e 100644
  
 -        // With USE_PAIRED_WIDENING_ADD the unpack step is the inverse of the packus
 -        // step, so we don't need to permute the weights at all
--#if !defined(USE_PAIRED_WIDENING_ADD)
--        permute<8, PackusEpi16Order>(weights);
--        permute<8, PackusEpi16Order>(threatAndPpWeights);
 +    // With USE_PAIRED_WIDENING_ADD the unpack step is the inverse of the packus
 +    // step, so we don't need to permute the weights at all. But maddubs wants unsigned
 +    // weights: store them with an offset of 128.
-+    // With USE_EVEN_ODD_WIDENING the even bytes of a vector of weights are added to the first
-+    // of two vectors that are packed later on, the odd bytes to the second.
 +    template<typename T, usize N>
 +    static void arrange_weights(std::array<T, N>& values) {
-+#if defined(USE_EVEN_ODD_WIDENING)
-+        permute<1, EvenOddOrder>(values);
-+#elif !defined(USE_PAIRED_WIDENING_ADD)
+ #if !defined(USE_PAIRED_WIDENING_ADD)
+-        permute<8, PackusEpi16Order>(weights);
+-        permute<8, PackusEpi16Order>(threatAndPpWeights);
 +        permute<8, PackusEpi16Order>(values);
 +#else
 +        for (auto& value : values)
@@ -1515,7 +1482,7 @@ index b8c064745..2fbb99b4e 100644
  #endif
      }
  
-@@ -156,11 +171,28 @@ class FeatureTransformer {
+@@ -156,11 +164,28 @@ class FeatureTransformer {
  
          read_little_endian(stream, weights.data(), weights.size());
  
@@ -1546,10 +1513,10 @@ index b8c064745..2fbb99b4e 100644
          usize h = 0;
  
 diff --git a/src/nnue/simd.h b/src/nnue/simd.h
-index 16ed4be06..4616f1258 100644
+index 16ed4be06..9de206085 100644
 --- a/src/nnue/simd.h
 +++ b/src/nnue/simd.h
-@@ -46,24 +46,50 @@
+@@ -46,19 +46,39 @@
  
  #endif
  
@@ -1591,18 +1558,7 @@ index 16ed4be06..4616f1258 100644
  // Not used on wasm: emscripten emulates maddubs with several instructions.
  #if defined(USE_SSSE3) && !defined(__wasm__)
      #define USE_PAIRED_WIDENING_ADD
- #endif
- 
-+// LoongArch adds or subtracts the even or the odd bytes of two vectors as 16-bit numbers with one
-+// instruction. So two weight rows need as many as one row whose weights are widened first.
-+#if defined(USE_LASX) || defined(USE_LSX)
-+    #define USE_EVEN_ODD_WIDENING
-+#endif
-+
- // If vector instructions are enabled, we update and refresh the
- // accumulator tile by tile such that each tile fits in the CPU's
- // vector registers.
-@@ -83,14 +109,12 @@ using vec_i8_t = __m256i;
+@@ -83,14 +103,12 @@ using vec_i8_t = __m256i;
      #define vec_max_16(a, b) _mm512_max_epi16(a, b)
      #define vec_min_16(a, b) _mm512_min_epi16(a, b)
      #define vec_slli_16(a, b) _mm512_slli_epi16(a, b)
@@ -1618,7 +1574,7 @@ index 16ed4be06..4616f1258 100644
  
      #define vec_nnz(a) _mm512_cmpgt_epi32_mask(a, _mm512_setzero_si512())
  
-@@ -111,14 +135,12 @@ using vec_i8_t = __m128i;
+@@ -111,14 +129,12 @@ using vec_i8_t = __m128i;
      #define vec_max_16(a, b) _mm256_max_epi16(a, b)
      #define vec_min_16(a, b) _mm256_min_epi16(a, b)
      #define vec_slli_16(a, b) _mm256_slli_epi16(a, b)
@@ -1634,7 +1590,7 @@ index 16ed4be06..4616f1258 100644
  
      #define vec_nnz(a) \
          _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(a, _mm256_setzero_si256())))
-@@ -139,15 +161,13 @@ using vec_i8_t = u64;
+@@ -139,15 +155,13 @@ using vec_i8_t = u64;
      #define vec_max_16(a, b) _mm_max_epi16(a, b)
      #define vec_min_16(a, b) _mm_min_epi16(a, b)
      #define vec_slli_16(a, b) _mm_slli_epi16(a, b)
@@ -1651,56 +1607,3 @@ index 16ed4be06..4616f1258 100644
          #define vec_nnz(a) \
              _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(a, _mm_setzero_si128())))
      #endif
-@@ -245,30 +265,17 @@ inline __m256i lasx_packus_32(__m256i a, __m256i b) {
-     // Inverse permuted at load time
-     #define vec_packus_16(a, b) lasx_packus_16(a, b)
-     #define vec_nnz(a) lasx_vec_nnz(a)
--    #define vec_convert_8_16(a) lasx_cvtepi8_epi16(a)
-+    #define vec_set_8(a) __lasx_xvreplgr2vr_b(a)
-+    #define vec_subw_even(a, b) __lasx_xvsubwev_h_b(a, b)
-+    #define vec_subw_odd(a, b) __lasx_xvsubwod_h_b(a, b)
-+    #define vec_maddw_even(acc, a, b) __lasx_xvmaddwev_h_b(acc, a, b)
-+    #define vec_maddw_odd(acc, a, b) __lasx_xvmaddwod_h_b(acc, a, b)
-     #define vec_mulhi_8 __lasx_xvmuh_bu
-     #define vec_srli_8 __lasx_xvsrli_b
- 
-     #define NumRegistersSIMD 24
-     #define MaxChunkSize 32
- 
--inline __m256i lasx_cvtepi8_epi16(__m128i a) {
--    #if defined(__has_builtin) && __has_builtin(__builtin_lasx_cast_128)
--    return __lasx_vext2xv_h_b(__lasx_cast_128(a));
--    #elif defined(__GNUC__) && !defined(__clang__)
--    __m256i out;
--    __asm__("vext2xv.h.b %u0, %u1" : "=f"(out) : "f"(a));
--    return out;
--    #else
--    i64     lo = (i64) __lsx_vpickve2gr_d(a, 0);
--    i64     hi = (i64) __lsx_vpickve2gr_d(a, 1);
--    __m256i v  = __lasx_xvldi(0);
--    v          = __lasx_xvinsgr2vr_d(v, lo, 0);
--    v          = __lasx_xvinsgr2vr_d(v, hi, 2);
--    return __lasx_xvsllwil_h_b(v, 0);
--    #endif
--}
--
- inline int lasx_vec_nnz(__m256i a) {
-     const __m256i cmp = __lasx_xvslt_w(__lasx_xvldi(0), a);
-     const __m256i msk = __lasx_xvmskltz_w(cmp);
-@@ -315,11 +322,11 @@ inline int lsx_vec_nnz(__m128i a) {
- }
-     #define vec_nnz(a) lsx_vec_nnz(a)
- 
--inline __m128i vec_convert_8_16(u64 x) {
--    __m128i v = __lsx_vldrepl_d(reinterpret_cast<const void*>(&x), 0);
--    return __lsx_vsllwil_h_b(v, 0);
--}
--
-+    #define vec_set_8(a) __lsx_vreplgr2vr_b(a)
-+    #define vec_subw_even(a, b) __lsx_vsubwev_h_b(a, b)
-+    #define vec_subw_odd(a, b) __lsx_vsubwod_h_b(a, b)
-+    #define vec_maddw_even(acc, a, b) __lsx_vmaddwev_h_b(acc, a, b)
-+    #define vec_maddw_odd(acc, a, b) __lsx_vmaddwod_h_b(acc, a, b)
-     #define vec_mulhi_8 __lsx_vmuh_bu
-     #define vec_srli_8 __lsx_vsrli_b
- 

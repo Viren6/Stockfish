@@ -1,10 +1,5 @@
-accumulator - ubuntu-24.04
-accumulator - ubuntu-24.04
-accumulator - ubuntu-24.04
-accumulator - ubuntu-24.04-arm
-accumulator - macos-15
-first_layer - ubuntu-24.04
-first_layer - ubuntu-24.04
-first_layer - ubuntu-24.04
-first_layer - ubuntu-24.04-arm
-first_layer - macos-15
+kernel - ubuntu-24.04-arm
+fetch - ubuntu-24.04-arm
+neon - ubuntu-24.04-arm
+neon4 - ubuntu-24.04-arm
+neon2 - ubuntu-24.04-arm
