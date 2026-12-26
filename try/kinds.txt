@@ -1,1 +1,1 @@
-msvc iwyu ubsan x86 gcc-10 clang-11 clang-23 arm
+msvc mingw mac arm x86 debug ubsan tsan iwyu gcc-10 gcc-16 clang-11 clang-23
