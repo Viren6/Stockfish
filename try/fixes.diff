@@ -1,0 +1,67 @@
+diff --git a/scripts/get_native_properties.sh b/scripts/get_native_properties.sh
+index 043146716..c2a9e28a3 100755
+--- a/scripts/get_native_properties.sh
++++ b/scripts/get_native_properties.sh
+@@ -53,6 +53,20 @@ get_flags() {
+ 	flags=$(normalize_ws "$flags")
+ }
+ 
++# The /proc/cpuinfo of Cygwin and MSYS2 names the newer features for Intel CPUs only, although
++# AMD Zen 4 and Zen 5 have them too. The compiler reads them from the CPU itself.
++add_compiler_flags() {
++	for cxx in g++ clang++; do
++		macros=$($cxx -march=native -dM -E -x c++ - </dev/null 2>/dev/null) && break
++	done
++	for f in avx512vbmi avx512vbmi2 avx512vpopcntdq avx512bitalg avx512vnni vpclmulqdq gfni vaes; do
++		macro=$(printf '%s' "$f" | tr '[:lower:]' '[:upper:]')
++		case $macros in
++			*"#define __${macro}__ "*) flags="$flags $f" ;;
++		esac
++	done
++}
++
+ # Populate $flags from the RISC-V isa string; split the single-letter
+ # base (e.g., rv64imafdcv), and  keep multi-letter extensions.
+ get_riscv_flags() {
+@@ -364,6 +378,7 @@ case $uname_s in
+ 	CYGWIN*|MINGW*|MSYS*)
+ 		# Windows x86_64 (MSYS2/Cygwin/MinGW)
+ 		get_flags
++		add_compiler_flags
+ 		set_arch_x86_64
+ 		;;
+ 
+diff --git a/src/engine.cpp b/src/engine.cpp
+index e116029d5..0029637ac 100644
+--- a/src/engine.cpp
++++ b/src/engine.cpp
+@@ -330,8 +330,8 @@ LargePagePtr<Eval::NNUE::Network> Engine::get_default_network() {
+ void Engine::load_network(const std::filesystem::path& file) {
+     network.modify_and_replicate(
+       [this, &file](NN::Network& network_) { network_.load(binaryDirectory, file, networkFile); });
+-    threads.clear();
+     threads.ensure_network_replicated();
++    threads.clear();
+ }
+ 
+ void Engine::save_network(const std::optional<std::filesystem::path>& file) {
+diff --git a/src/search.cpp b/src/search.cpp
+index b62348390..e7b81dc3e 100644
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -2286,9 +2286,14 @@ void syzygy_extend_pv(const OptionsMap&         options,
+             pos.undo_move(m);
+         }
+ 
+-        // Mate found
++        // Mate found, or a stalemate: the search can get there with drawing moves only,
++        // when a repetition takes the winning move from the other side
+         if (legalMoves.empty())
++        {
++            if (!pos.checkers())
++                v = VALUE_DRAW;
+             break;
++        }
+ 
+         // Sort moves according to their above assigned rank.
+         // This will break ties for moves with equal DTZ in rank_root_moves.

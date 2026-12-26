@@ -12,7 +12,7 @@ b() { # NAME ARCH COMP CXX [more words for make]
   if CXXFLAGS="${CX--Werror}" make -j$N build ARCH=$arch COMP=$comp COMPCXX="$cxx" "$@" > build.log 2>&1; then
     if [ "$NORUN" ]; then say "$a built"; return 0; fi
     r=$(bash ../tests/signature.sh $BENCH 2>&1) && say "$a ok" || fail "$a" "$(echo "$r" | head -3 | tr '\n' ' ' | cut -c1-300)"
-  else fail "$a" "$(grep -aE 'error|Error|undefined' build.log | head -4 | cut -c1-260 | tr '\n' '~')"; fi; }
+  else fail "$a" "$(grep -aE 'error:|Error [0-9]|undefined reference|internal compiler' build.log | head -4 | cut -c1-260 | tr '\n' '~')"; fi; }
 say() { row="$row, $1"; }
 fail() { row="$row, $1 FAILED"; bad=1; errs="$errs%0A$P: $1: $2"; echo "---- $P: $1 failed: $2"; tail -25 build.log 2>/dev/null; }
 Q="optimize=no EXTRACXXFLAGS=-O2"      # quick: no link time optimisation
@@ -33,7 +33,7 @@ i=0; while read -r P BENCH CLASS; do [ "$P" ] || continue; [ $((i++ % PARTS)) = 
                if cl /nologo /std:c++17 /MT /EHsc /O2 /MP /W3 /WX /permissive- /DUSE_POPCNT /DUSE_SSE2 /DUSE_SSSE3 /DUSE_SSE41 /DUSE_AVX2 $fl /Fe:stockfish.exe *.cpp nnue/*.cpp nnue/features/*.cpp syzygy/*.cpp /link /STACK:8388608 shell32.lib > build.log 2>&1; then
                  if [ "$run" ]; then r=$(EXE=./stockfish.exe bash ../tests/signature.sh $BENCH 2>&1) && say "cl $a ok" || fail "cl $a" "$(echo "$r" | head -3 | tr '\n' ' ' | cut -c1-300)"; else say "cl $a built"; fi
                else fail "cl $a" "$(grep -aE 'error|warning' build.log | head -5 | cut -c1-240 | tr '\r\n' ' ~')"; fi; done ;;
-    iwyu)    if make -k -j$N analyze COMP=clang ARCH=x86-64-avx2 CXX=include-what-you-use CXXFLAGS="-stdlib=libc++ -Xiwyu --comment_style=long -Xiwyu --mapping=../.github/ci/libcxx17.imp -Xiwyu --error" > build.log 2>&1; then say "includes ok"; else fail includes "$(grep -aE 'should (add|remove)|^[+-] |#include|error' build.log | grep -vE 'full include-list' | head -8 | cut -c1-160 | tr '\n' '~')"; fi ;;
+    iwyu)    if make -k -j$N analyze COMP=clang ARCH=x86-64-avx2 CXX=include-what-you-use CXXFLAGS="-stdlib=libc++ -Xiwyu --comment_style=long -Xiwyu --mapping=../.github/ci/libcxx17.imp -Xiwyu --error" > build.log 2>&1; then say "includes ok"; else fail includes "$(grep -aE 'should (add|remove) these|^#include|^- #include|^(class|struct|namespace) .*;|^- (class|struct|namespace) |: error:|Error [0-9]' build.log | grep -avE '^include-what-you-use' | awk '/should/ {h=$0; next} {if (h) {print h; h=""} print}' | head -14 | cut -c1-150 | tr '\n' '~')"; fi ;;
     tsan|ubsan|plain)
              s=; [ $K = tsan ] && s=sanitize=thread; [ $K = ubsan ] && s=sanitize=undefined; o=none; [ $K = tsan ] && o=sanitizer-thread; [ $K = ubsan ] && o=sanitizer-undefined; make clean > /dev/null 2>&1
              if CXXFLAGS="-O2 -fno-inline" make -j$N ARCH=x86-64-avx2 $s debug=yes optimize=no build > build.log 2>&1; then
