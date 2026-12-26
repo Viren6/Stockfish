@@ -45,7 +45,7 @@ index 27b156bb6..770f6aed4 100644
  
  void set_console_utf8();
 diff --git a/src/movegen.cpp b/src/movegen.cpp
-index 6e92c5344..13407a0c3 100644
+index 6e92c5344..f377c7d65 100644
 --- a/src/movegen.cpp
 +++ b/src/movegen.cpp
 @@ -49,7 +49,7 @@ inline Move* splat_pawn_moves(Move* moveList, Bitboard to_bb) {
@@ -57,16 +57,52 @@ index 6e92c5344..13407a0c3 100644
      assert(popcount(to_bb) <= 32);  // Q can attack up to 27 squares
  
      const __m512i fromVec = _mm512_set1_epi16(Move(from, SQUARE_ZERO).raw());
-@@ -73,7 +73,7 @@ inline Move* splat_pawn_moves(Move* moveList, Bitboard to_bb) {
+@@ -63,46 +63,91 @@ inline Move* splat_moves(Move* moveList, Square from, Bitboard to_bb) {
+ 
+ #else
+ 
++// The number of moves is hard to predict, so the end of the list moves on without a branch. What is
++// written behind it is overwritten later. H8 is the highest bit: added to the targets, it gives the
++// first of them if there is any, and otherwise a square for a move that does not count.
++
++// Rarely more than one capture to each side
+ template<Direction offset>
+ inline Move* splat_pawn_moves(Move* moveList, Bitboard to_bb) {
+-    while (to_bb)
++    do
+     {
+-        Square to   = pop_lsb(to_bb);
+-        *moveList++ = Move(to - offset, to);
+-    }
++        const Square to = lsb(to_bb | SQ_H8);
++
++        *moveList = Move(to - offset, to);
++        moveList += bool(to_bb);
++
++        to_bb &= to_bb - 1;
++    } while (to_bb);
++
      return moveList;
  }
  
 -inline Move* splat_moves(Move* moveList, Square from, Bitboard to_bb) {
+-    while (to_bb)
+-        *moveList++ = Move(from, pop_lsb(to_bb));
++// Two moves at a time, most pieces have no more than two captures
 +inline Move* splat_moves(Move* moveList, PieceType, Square from, Bitboard to_bb) {
-     while (to_bb)
-         *moveList++ = Move(from, pop_lsb(to_bb));
++    do
++    {
++        const Bitboard others = to_bb & (to_bb - 1);
++
++        moveList[0] = Move(from, lsb(to_bb | SQ_H8));
++        moveList[1] = Move(from, lsb(others | SQ_H8));
++        moveList += bool(to_bb) + bool(others);
++
++        to_bb = others & (others - 1);
++    } while (to_bb);
++
      return moveList;
-@@ -81,28 +81,53 @@ inline Move* splat_moves(Move* moveList, Square from, Bitboard to_bb) {
+ }
  
  #endif
  
@@ -128,7 +164,7 @@ index 6e92c5344..13407a0c3 100644
  
      static_assert(Type != ALL, "Unsupported type in generate_pawn_moves()");
  
-@@ -181,7 +206,7 @@ Move* generate_pawn_moves(const Position& pos, Move* moveList, Bitboard target)
+@@ -181,7 +226,7 @@ Move* generate_pawn_moves(const Position& pos, Move* moveList, Bitboard target)
              assert(b1);
  
              while (b1)
@@ -137,7 +173,7 @@ index 6e92c5344..13407a0c3 100644
          }
      }
  
-@@ -189,8 +214,8 @@ Move* generate_pawn_moves(const Position& pos, Move* moveList, Bitboard target)
+@@ -189,8 +234,8 @@ Move* generate_pawn_moves(const Position& pos, Move* moveList, Bitboard target)
  }
  
  
@@ -148,7 +184,7 @@ index 6e92c5344..13407a0c3 100644
  
      static_assert(Pt != KING && Pt != PAWN, "Unsupported piece type in generate_moves()");
  
-@@ -203,7 +228,7 @@ Move* generate_moves(const Position& pos, Move* moveList, Bitboard target, Color
+@@ -203,7 +248,7 @@ Move* generate_moves(const Position& pos, Move* moveList, Bitboard target, Color
          Square   from = pop_lsb(bb);
          Bitboard b    = Attacks::attacks_bb(Pt, from, pos.pieces()) & target;
  
@@ -157,7 +193,7 @@ index 6e92c5344..13407a0c3 100644
      }
  
      if constexpr (Pt != KNIGHT)  // pinned knights cannot move
-@@ -215,7 +240,7 @@ Move* generate_moves(const Position& pos, Move* moveList, Bitboard target, Color
+@@ -215,7 +260,7 @@ Move* generate_moves(const Position& pos, Move* moveList, Bitboard target, Color
              Bitboard b    = Attacks::attacks_bb(Pt, from, pos.pieces()) & target;
              b &= Attacks::line_bb(ksq, from);
  
@@ -166,7 +202,7 @@ index 6e92c5344..13407a0c3 100644
          }
      }
  
-@@ -230,8 +255,8 @@ Move* generate_moves(const Position& pos, Move* moveList, Bitboard target, Color
+@@ -230,8 +275,8 @@ Move* generate_moves(const Position& pos, Move* moveList, Bitboard target, Color
  // <EVASIONS>     Generates all legal check evasions
  //
  // Returns a pointer to the end of the move list.
@@ -177,7 +213,7 @@ index 6e92c5344..13407a0c3 100644
  
      static_assert(Type != ALL, "Unsupported type in generate()");
      assert((Type == EVASIONS) == bool(pos.checkers()));
-@@ -260,7 +285,7 @@ Move* generate(const Position& pos, Move* moveList) {
+@@ -260,7 +305,7 @@ Move* generate(const Position& pos, Move* moveList) {
  
      Bitboard b = Attacks::attacks_bb(KING, ksq) & target;
      if (b)
@@ -186,7 +222,7 @@ index 6e92c5344..13407a0c3 100644
  
      if (Type == QUIETS && pos.can_castle(us & ANY_CASTLING))
      {
-@@ -274,7 +299,7 @@ Move* generate(const Position& pos, Move* moveList) {
+@@ -274,7 +319,7 @@ Move* generate(const Position& pos, Move* moveList) {
  
              if (!(Attacks::between_bb(ksq, to) & pos.threats_by(ALL_PIECES))
                  && !(pos.blockers_for_king(us) & rookSquare))
@@ -195,7 +231,7 @@ index 6e92c5344..13407a0c3 100644
          }
      }
  
-@@ -282,9 +307,10 @@ Move* generate(const Position& pos, Move* moveList) {
+@@ -282,9 +327,10 @@ Move* generate(const Position& pos, Move* moveList) {
  }
  
  // Explicit template instantiations
