@@ -1,1 +1,1 @@
-universal universalarm
+universal universalarm tsan mac macintel
