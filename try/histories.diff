@@ -1,0 +1,107 @@
+diff --git a/src/movepick.cpp b/src/movepick.cpp
+index eb35ab211..29b135991 100644
+--- a/src/movepick.cpp
++++ b/src/movepick.cpp
+@@ -632,6 +632,9 @@ dispatch:
+     }
+ }
+ 
++// Losing captures and quiet moves with a poor history come last
++bool MovePicker::picking_bad_moves() const { return stage == BAD_MOVES; }
++
+ void MovePicker::skip_quiet_moves() {
+     skipQuiets = true;
+     if (stage == BAD_MOVES || stage == GOOD_QUIET)
+diff --git a/src/movepick.h b/src/movepick.h
+index a678b2a99..7f62a1e47 100644
+--- a/src/movepick.h
++++ b/src/movepick.h
+@@ -53,6 +53,7 @@ class MovePicker {
+     MovePicker(const Position&, Move, int, const CapturePieceToHistory*);
+     Move next_move();
+     void skip_quiet_moves();
++    bool picking_bad_moves() const;
+ 
+    private:
+     template<typename Pred>
+diff --git a/src/search.cpp b/src/search.cpp
+index b62348390..b94b75b7f 100644
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -194,7 +194,8 @@ void update_all_stats(const Position& pos,
+                       SearchedList&   quietsSearched,
+                       SearchedList&   capturesSearched,
+                       Depth           depth,
+-                      Move            ttMove);
++                      Move            ttMove,
++                      bool            bestMoveWasBad);
+ 
+ // Detect shuffling moves in order to limit search explosions. This code was
+ // added in #6447 as non-regression, and so its parameters should not be tuned.
+@@ -1240,7 +1241,8 @@ moves_loop:  // When in check, search starts here
+ 
+     value = bestValue;
+ 
+-    int moveCount = 0;
++    int  moveCount      = 0;
++    bool bestMoveWasBad = false;
+ 
+     // Step 14. Loop through all legal moves until no moves remain
+     // or a beta cutoff occurs.
+@@ -1604,7 +1606,8 @@ moves_loop:  // When in check, search starts here
+ 
+             if (value + inc > alpha)
+             {
+-                bestMove = move;
++                bestMove       = move;
++                bestMoveWasBad = mp.picking_bad_moves();
+ 
+                 // Update PV even in fail-high case
+                 if (PvNode && !rootNode)
+@@ -1654,7 +1657,8 @@ moves_loop:  // When in check, search starts here
+     else if (bestMove)
+     {
+         update_all_stats(pos, ss, *this, bestMove, prevSq, quietsSearched, capturesSearched,
+-                         depth + (!ss->inCheck && ss->staticEval <= bestValue), ttData.move);
++                         depth + (!ss->inCheck && ss->staticEval <= bestValue), ttData.move,
++                         bestMoveWasBad);
+         if (!PvNode)
+             ttMoveHistory << (bestMove == ttData.move ? 948 : -786);
+     }
+@@ -1710,10 +1714,10 @@ moves_loop:  // When in check, search starts here
+                        moveCount != 0 ? depth : std::min(MAX_PLY - 1, depth + 6), bestMove,
+                        unadjustedStaticEval, tt.generation());
+ 
+-    // Adjust correction history if the best move is not a capture and
++    // Adjust correction history if the best move is not a capture that holds its material and
+     // the error direction matches whether we are above/below bounds.
+-    if (!ss->inCheck && !(bestMove && pos.capture(bestMove))
+-        && (bestValue > ss->staticEval) == bool(bestMove))
++    if (!ss->inCheck && (bestValue > ss->staticEval) == bool(bestMove)
++        && !(bestMove && pos.capture(bestMove) && pos.see_ge(bestMove, 0)))
+     {
+         auto bonus =
+           std::clamp(int(bestValue - ss->staticEval) * depth * (bestMove ? 12 : 19) / 128,
+@@ -2023,15 +2027,19 @@ void update_all_stats(const Position& pos,
+                       SearchedList&   quietsSearched,
+                       SearchedList&   capturesSearched,
+                       Depth           depth,
+-                      Move            ttMove) {
++                      Move            ttMove,
++                      bool            bestMoveWasBad) {
+ 
+     CapturePieceToHistory& captureHistory = workerThread.captureHistory;
+     const Bitboard         threats        = pos.threats_by(ALL_PIECES);
+ 
+-    int bonus = std::min(133 * depth - 85, 1379) + 378 * (bestMove == ttMove)
+-              + 38 * (ss - 1)->statScore / 1024;
++    int bonus = std::min(133 * depth - 85, 1379)
++              + std::max(378 * (bestMove == ttMove) + 38 * (ss - 1)->statScore / 1024, 0);
+     int malus = std::min(968 * depth - 235, 2244);
+ 
++    // The histories have the most to learn from a best move that they ranked among the bad ones
++    bonus += 600 * bestMoveWasBad;
++
+     // Important: don't remove the cast to a 64-bit number else the multiplication
+     // can overflow on 32-bit platforms which would change the bench signature
+     bonus += int(bonus * u64(quietsSearched.size() + capturesSearched.size()) / 256);

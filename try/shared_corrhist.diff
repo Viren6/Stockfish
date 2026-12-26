@@ -1,0 +1,92 @@
+diff --git a/src/history.h b/src/history.h
+index 3e3c46aca..b5a5b1e89 100644
+--- a/src/history.h
++++ b/src/history.h
+@@ -177,7 +177,7 @@ using UnifiedCorrectionHistory =
+   DynStats<CorrectionBundle<i16, CORRECTION_HISTORY_LIMIT>, CORRHIST_BASE_SIZE>;
+ 
+ // PieceToCorrectionHistory is addressed by a move's [piece][to]
+-using PieceToCorrectionHistory = Stats<i16, CORRECTION_HISTORY_LIMIT, PIECE_NB, SQUARE_NB>;
++using PieceToCorrectionHistory = AtomicStats<i16, CORRECTION_HISTORY_LIMIT, PIECE_NB, SQUARE_NB>;
+ 
+ // ContinuationCorrectionHistory is the combined correction history of a given pair of moves
+ using ContinuationCorrectionHistory = MultiArray<PieceToCorrectionHistory, PIECE_NB, SQUARE_NB>;
+@@ -185,7 +185,8 @@ using ContinuationCorrectionHistory = MultiArray<PieceToCorrectionHistory, PIECE
+ using TTMoveHistory = StatsEntry<i16, 8192>;
+ 
+ struct ContinuationHistoryBlock {
+-    ContinuationHistory table[2][2];
++    ContinuationHistory           table[2][2];
++    ContinuationCorrectionHistory corrections;
+ };
+ 
+ // Set of histories shared between groups of threads. To avoid excessive
+@@ -203,6 +204,7 @@ struct SharedHistories {
+     }
+ 
+     auto& continuationHistory() { return continuationHistoryBlock->table; }
++    auto& continuationCorrectionHistory() { return continuationHistoryBlock->corrections; }
+ 
+     usize get_size() const { return sizeMinus1 + 1; }
+ 
+diff --git a/src/search.cpp b/src/search.cpp
+index b62348390..fa92b0d51 100644
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -306,6 +306,7 @@ Search::Worker::Worker(SharedState&                   sharedState,
+     // Unpack the SharedState struct into member variables
+     sharedHistory(sharedState.sharedHistories.at(token.get_numa_index())),
+     continuationHistory(sharedHistory.continuationHistory()),
++    continuationCorrectionHistory(sharedHistory.continuationCorrectionHistory()),
+     threadIdx(threadId),
+     numaThreadIdx(numaThreadId),
+     numaTotal(numaTotalThreads),
+@@ -810,22 +811,24 @@ void Search::Worker::clear() {
+     captureHistory.fill(-731);
+ 
+     // Each thread clears its part of the dynamically-sized shared histories.
+-    // The constant-size continuation history is initialized by thread 0 of each NUMA node.
++    // The constant-size continuation histories are initialized by thread 0 of each NUMA node.
+     sharedHistory.correctionHistory.clear_range(-5, numaThreadIdx, numaTotal);
+     sharedHistory.pawnHistory.clear_range(-1292, numaThreadIdx, numaTotal);
+ 
+     if (numaThreadIdx == 0)
++    {
+         for (bool inCheck : {false, true})
+             for (StatsType c : {NoCaptures, Captures})
+                 for (auto& to : continuationHistory[inCheck][c])
+                     for (auto& h : to)
+                         h.fill(-553);
+ 
+-    ttMoveHistory = -40;
++        for (auto& to : continuationCorrectionHistory)
++            for (auto& h : to)
++                h.fill(5);
++    }
+ 
+-    for (auto& to : continuationCorrectionHistory)
+-        for (auto& h : to)
+-            h.fill(5);
++    ttMoveHistory = -40;
+ 
+     refreshTable.clear(network[numaAccessToken]);
+ }
+diff --git a/src/search.h b/src/search.h
+index 1e4580f4b..d29e738c7 100644
+--- a/src/search.h
++++ b/src/search.h
+@@ -339,12 +339,12 @@ class Worker {
+     ButterflyHistory mainHistory;
+     LowPlyHistory    lowPlyHistory;
+ 
+-    CapturePieceToHistory         captureHistory;
+-    ContinuationCorrectionHistory continuationCorrectionHistory;
++    CapturePieceToHistory captureHistory;
+ 
+     TTMoveHistory    ttMoveHistory;
+     SharedHistories& sharedHistory;
+     ContinuationHistory (&continuationHistory)[2][2];
++    ContinuationCorrectionHistory& continuationCorrectionHistory;
+ 
+    private:
+     bool iterative_deepening();
