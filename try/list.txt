@@ -1,3 +1,3 @@
-groups_a 2753196 all
-groups_b 2753196 all
-groups_c 2753196 all
+picker 2753196 all
+tt 2753196 all
+position 2753196 all
