@@ -1,1 +1,1 @@
-msvc
+msvc clang-23

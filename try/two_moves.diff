@@ -14,19 +14,43 @@ index e116029d5..67e20112b 100644
  
  #if defined(ARCH)
          // A universal binary holds several architectures, which store the network differently.
+diff --git a/src/misc.h b/src/misc.h
+index 27b156bb6..ab1baf796 100644
+--- a/src/misc.h
++++ b/src/misc.h
+@@ -222,6 +222,12 @@ class ValueList {
+         values_[size_] = value;
+         size_ += value < max;
+     }
++    // pushes back value if condition is true
++    void push_back_if(const T& value, bool condition) {
++        assert(size_ < MaxSize);
++        values_[size_] = value;
++        size_ += condition;
++    }
+     const T* begin() const { return values_; }
+     const T* end() const { return values_ + size_; }
+     const T& operator[](int index) const { return values_[index]; }
+@@ -530,11 +536,14 @@ void move_to_front(std::vector<T>& vec, Predicate pred) {
+ 
+ #if defined(__GNUC__)
+     #define sf_always_inline inline __attribute__((always_inline))
++    #define sf_never_inline __attribute__((noinline))
+ #elif defined(_MSC_VER)
+     #define sf_always_inline __forceinline
++    #define sf_never_inline __declspec(noinline)
+ #else
+     // plain inline for other compilers
+     #define sf_always_inline inline
++    #define sf_never_inline
+ #endif
+ 
+ #if defined(__clang__)
 diff --git a/src/nnue/features/full_threats.cpp b/src/nnue/features/full_threats.cpp
-index 1b672a549..11adfb8b2 100644
+index 1b672a549..a1ed8d80e 100644
 --- a/src/nnue/features/full_threats.cpp
 +++ b/src/nnue/features/full_threats.cpp
-@@ -23,6 +23,7 @@
- #include <array>
- #include <initializer_list>
- 
-+#include <ostream>
- #include "../../attacks.h"
- #include "../../bitboard.h"
- #include "../../misc.h"
-@@ -37,6 +38,8 @@ struct alignas(64) ThreatLUTs {
+@@ -37,6 +37,8 @@ struct alignas(64) ThreatLUTs {
      std::array<std::array<std::array<u32, 2>, PIECE_NB>, PIECE_NB> lut1{};
      // [pt][from][to]
      std::array<std::array<std::array<u16, SQUARE_NB>, SQUARE_NB>, PIECE_TYPE_NB> lut2{};
@@ -35,7 +59,7 @@ index 1b672a549..11adfb8b2 100644
  };
  
  constexpr std::array<Piece, 12> AllPieces = {
-@@ -50,7 +53,7 @@ constexpr auto init_threat_luts() {
+@@ -50,7 +52,7 @@ constexpr auto init_threat_luts() {
  
      for (PieceType pt : {PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING})
      {
@@ -44,7 +68,7 @@ index 1b672a549..11adfb8b2 100644
          for (Square from = SQ_A1; from <= SQ_H8; ++from)
          {
              // Pawns attack downward for lower targets, upward for higher ones
-@@ -62,8 +65,13 @@ constexpr auto init_threat_luts() {
+@@ -62,8 +64,13 @@ constexpr auto init_threat_luts() {
                  row[to] =
                    offset + constexpr_popcount(((1ULL << to) - 1) & (to < from ? below : above));
  
@@ -58,7 +82,7 @@ index 1b672a549..11adfb8b2 100644
          }
  
          offsets[pt] = offset;
-@@ -101,24 +109,104 @@ constexpr auto init_threat_luts() {
+@@ -101,24 +108,111 @@ constexpr auto init_threat_luts() {
  
  constexpr ThreatLUTs threat_luts = init_threat_luts();
  
@@ -99,18 +123,20 @@ index 1b672a549..11adfb8b2 100644
 +        }
 +
 +    for (PieceType pt : {PAWN, KNIGHT, BISHOP, ROOK, QUEEN})
-+        for (int from = SQ_A1; from <= SQ_H8; ++from)
++        for (Square from = SQ_A1; from <= SQ_H8; ++from)
 +        {
-+            const int   half   = (from & 7) >= FILE_E;
-+            const int   mirror = 7 * half;
-+            const auto& row    = threat_luts.lut2[pt][from ^ mirror];
++            const int      half    = file_of(from) >= FILE_E;
++            const int      mirror  = 7 * half;
++            const auto&    row     = threat_luts.lut2[pt][int(from) ^ mirror];
++            const int      first   = threat_luts.before[pt][int(from) ^ mirror] - row[0];
++            const Bitboard attacks = Attacks::attacks_bb(pt, from, WHITE);
 +
 +            for (int to = SQ_A1; to <= SQ_H8; ++to)
-+            {
-+                const int threat =
-+                  threat_luts.before[pt][from ^ mirror] + row[to ^ mirror] - row[0];
-+                tables.squares[pt][from][to] = u16(4 * threat + 2 * (half ^ (threat & 1)));
-+            }
++                if (attacks >> to & 1)
++                {
++                    const int threat             = first + row[to ^ mirror];
++                    tables.squares[pt][from][to] = u16(4 * threat + 2 * (half ^ (threat & 1)));
++                }
 +        }
 +
 +    return tables;
@@ -125,33 +151,38 @@ index 1b672a549..11adfb8b2 100644
 +            const PieceType pt = type_of(attacker);
 +            if (map[pt - 1][type_of(attacked) - 1] < 0)
 +                continue;
-+
-+            const IndexType part = row_luts.pieces[attacker][attacked][0];
-+            const auto&     rows = row_luts.squares[pt];
-+            const int       turn = 56 * color_of(attacker);
  
 -    const u8 swap              = 8 * perspective;
 -    unsigned attacker_oriented = attacker ^ swap;
 -    unsigned attacked_oriented = attacked ^ swap;
-+            for (Square from = SQ_A1; from <= SQ_H8; ++from)
++            const int turn = 56 * color_of(attacker);
+ 
+-    return threat_luts.lut1[attacker_oriented][attacked_oriented][from_oriented < to_oriented]
+-         + threat_luts.lut2[type_of(attacker)][from_oriented][to_oriented];
++            for (int from = SQ_A1; from <= SQ_H8; ++from)
 +            {
 +                if (pt == PAWN && (from < SQ_A2 || from > SQ_H7))
 +                    continue;
 +
-+                for (Bitboard b = Attacks::attacks_bb(pt, from, color_of(attacker)); b;)
-+                {
-+                    const Square    to      = pop_lsb(b);
-+                    const IndexType feature = feature_index(attacker, from, to, attacked);
++                const Bitboard attacks = Attacks::attacks_bb(pt, Square(from), color_of(attacker));
 +
-+                    // The rows of both threats of a mutual one belong to the feature that there is
-+                    features[part + rows[int(from) ^ turn][int(to) ^ turn]] = u16(
-+                      feature < Dimensions ? feature : feature_index(attacked, to, from, attacker));
-+                }
++                for (int to = SQ_A1; to <= SQ_H8; ++to)
++                    if (attacks >> to & 1)
++                    {
++                        const IndexType row = row_luts.pieces[attacker][attacked][0]
++                                            + row_luts.squares[pt][from ^ turn][to ^ turn];
++                        const IndexType feature =
++                          feature_index(attacker, Square(from), Square(to), attacked);
++
++                        // The rows of both threats of a mutual one belong to the feature that there is
++                        features[row] =
++                          u16(feature < Dimensions
++                                ? feature
++                                : feature_index(attacked, Square(to), Square(from), attacker));
++                    }
 +            }
 +        }
- 
--    return threat_luts.lut1[attacker_oriented][attacked_oriented][from_oriented < to_oriented]
--         + threat_luts.lut2[type_of(attacker)][from_oriented][to_oriented];
++
 +    return features;
  }
  
@@ -176,7 +207,7 @@ index 1b672a549..11adfb8b2 100644
      const Square   ksq                = pos.square<KING>(perspective);
      const Bitboard occupied           = pos.pieces();
      const Bitboard pawnTargets        = pos.pieces(KNIGHT, ROOK);
-@@ -135,7 +223,7 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos,
+@@ -135,7 +229,7 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos,
              Piece     attacked = pos.piece_on(to);
              Piece     attacker = make_piece(c, PAWN);
              IndexType index    = make_index(perspective, attacker, from, to, attacked, ksq);
@@ -185,7 +216,7 @@ index 1b672a549..11adfb8b2 100644
          }
      };
  
-@@ -161,92 +249,141 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos,
+@@ -161,91 +255,25 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos,
                      Square    to       = pop_lsb(attacks);
                      Piece     attacked = pos.piece_on(to);
                      IndexType index    = make_index(perspective, attacker, from, to, attacked, ksq);
@@ -210,14 +241,8 @@ index 1b672a549..11adfb8b2 100644
 -    const unsigned pair_swap = 0x88 * perspective;
 -    const auto*    lut1_flat = &threat_luts.lut1[0][0];
 -
-+void FullThreats::list_changed_rows(Color                   perspective,
-+                                    Square                  ksq,
-+                                    const DiffType&         diff,
-+                                    const ThreatWeightType* weights,
-+                                    RowLists&               lists,
-+                                    bool                    takeBack) {
-     for (const auto& dirty : diff.list)
-     {
+-    for (const auto& dirty : diff.list)
+-    {
 -        const u32      raw   = dirty.raw();
 -        const unsigned from  = u8(raw) ^ orient;
 -        const unsigned to    = u8(raw >> 8) ^ orient;
@@ -233,13 +258,9 @@ index 1b672a549..11adfb8b2 100644
 -            added.push_back_if_lt(index, Dimensions);
 -        else
 -            removed.push_back_if_lt(index, Dimensions);
-+        const IndexType index = make_index(perspective, dirty.pc(), dirty.pc_sq(),
-+                                           dirty.threatened_sq(), dirty.threatened_pc(), ksq);
-+        lists.push(RowLists::fetched_row(weights, index), dirty.add() != takeBack,
-+                   index < Dimensions);
-     }
- }
- 
+-    }
+-}
+-
 -void FullThreats::append_changed_indices_both(Square                  white_ksq,
 -                                              Square                  black_ksq,
 -                                              const DiffType&         diff,
@@ -253,8 +274,14 @@ index 1b672a549..11adfb8b2 100644
 -    const unsigned b_orient  = OrientTBL[black_ksq] ^ 56;
 -    const auto*    lut1_flat = &threat_luts.lut1[0][0];
 -
--    for (const auto& dirty : diff.list)
--    {
++void FullThreats::list_changed_rows(Color                   perspective,
++                                    Square                  ksq,
++                                    const DiffType&         diff,
++                                    const ThreatWeightType* weights,
++                                    RowLists&               lists,
++                                    bool                    takeBack) {
+     for (const auto& dirty : diff.list)
+     {
 -        const u32      raw   = dirty.raw();
 -        const unsigned from  = u8(raw);
 -        const unsigned to    = u8(raw >> 8);
@@ -264,136 +291,34 @@ index 1b672a549..11adfb8b2 100644
 -        const unsigned  w_from      = from ^ w_orient;
 -        const unsigned  w_to        = to ^ w_orient;
 -        const IndexType white_index = lut1_flat[pair][w_from < w_to] + plut2[w_from][w_to];
- 
+-
 -        const unsigned  b_from      = from ^ b_orient;
 -        const unsigned  b_to        = to ^ b_orient;
 -        const IndexType black_index = lut1_flat[pair ^ 0x88][b_from < b_to] + plut2[b_from][b_to];
-+template<typename T>
-+static unsigned dbg_hash(const T* p, size_t n) {
-+    unsigned h = 2166136261u;
-+    for (size_t i = 0; i < n; ++i)
-+        h = (h ^ unsigned(((const volatile T*) p)[i])) * 16777619u;
-+    return h;
-+}
- 
+-
 -        if (prefetchBase)
-+#if defined(_MSC_VER) && !defined(__clang__)
-+    #pragma optimize("", off)
-+#endif
-+// The same text without optimization
-+static std::vector<u16> features_plain() {
-+    constexpr auto Dimensions = FullThreats::Dimensions;
-+    std::vector<u16> features(Dimensions);
-+    for (Piece attacker : AllPieces)
-+        for (Piece attacked : AllPieces)
-         {
+-        {
 -            prefetch_row(prefetchBase, white_index, prefetchStride);
 -            prefetch_row(prefetchBase, black_index, prefetchStride);
-+            const PieceType pt = type_of(attacker);
-+            if (FullThreats::map[pt - 1][type_of(attacked) - 1] < 0)
-+                continue;
-+            const IndexType part = row_luts.pieces[attacker][attacked][0];
-+            const auto&     rows = row_luts.squares[pt];
-+            const int       turn = 56 * color_of(attacker);
-+            for (Square from = SQ_A1; from <= SQ_H8; ++from)
-+            {
-+                if (pt == PAWN && (from < SQ_A2 || from > SQ_H7))
-+                    continue;
-+                for (Bitboard b = Attacks::attacks_bb(pt, from, color_of(attacker)); b;)
-+                {
-+                    const Square    to      = pop_lsb(b);
-+                    const IndexType feature = feature_index(attacker, from, to, attacked);
-+                    features[part + rows[int(from) ^ turn][int(to) ^ turn]] = u16(
-+                      feature < Dimensions ? feature : feature_index(attacked, to, from, attacker));
-+                }
-+            }
-         }
+-        }
 -
 -        if (raw >> 31)
-+    return features;
-+}
-+#if defined(_MSC_VER) && !defined(__clang__)
-+    #pragma optimize("", on)
-+#endif
-+
-+// All targets one after the other
-+static std::vector<u16> features_all_targets() {
-+    constexpr auto Dimensions = FullThreats::Dimensions;
-+    std::vector<u16> features(Dimensions);
-+    for (Piece attacker : AllPieces)
-+        for (Piece attacked : AllPieces)
-         {
+-        {
 -            white_added.push_back_if_lt(white_index, Dimensions);
 -            black_added.push_back_if_lt(black_index, Dimensions);
-+            const PieceType pt = type_of(attacker);
-+            if (FullThreats::map[pt - 1][type_of(attacked) - 1] < 0)
-+                continue;
-+            const int turn = 56 * color_of(attacker);
-+            for (int from = 0; from < 64; ++from)
-+            {
-+                if (pt == PAWN && (from < SQ_A2 || from > SQ_H7))
-+                    continue;
-+                const Bitboard attacks = Attacks::attacks_bb(pt, Square(from), color_of(attacker));
-+                for (int to = 0; to < 64; ++to)
-+                    if (attacks >> to & 1)
-+                    {
-+                        const IndexType feature = feature_index(attacker, Square(from), Square(to), attacked);
-+                        const IndexType row = row_luts.pieces[attacker][attacked][0] + row_luts.squares[pt][from ^ turn][to ^ turn];
-+                        features[row] = u16(feature < Dimensions ? feature : feature_index(attacked, Square(to), Square(from), attacker));
-+                    }
-+            }
-         }
+-        }
 -        else
-+    return features;
-+}
-+
-+// The mutual threat with an if
-+static std::vector<u16> features_if() {
-+    constexpr auto Dimensions = FullThreats::Dimensions;
-+    std::vector<u16> features(Dimensions);
-+    for (Piece attacker : AllPieces)
-+        for (Piece attacked : AllPieces)
-         {
+-        {
 -            white_removed.push_back_if_lt(white_index, Dimensions);
 -            black_removed.push_back_if_lt(black_index, Dimensions);
-+            const PieceType pt = type_of(attacker);
-+            if (FullThreats::map[pt - 1][type_of(attacked) - 1] < 0)
-+                continue;
-+            const IndexType part = row_luts.pieces[attacker][attacked][0];
-+            const auto&     rows = row_luts.squares[pt];
-+            const int       turn = 56 * color_of(attacker);
-+            for (Square from = SQ_A1; from <= SQ_H8; ++from)
-+            {
-+                if (pt == PAWN && (from < SQ_A2 || from > SQ_H7))
-+                    continue;
-+                for (Bitboard b = Attacks::attacks_bb(pt, from, color_of(attacker)); b;)
-+                {
-+                    const Square to      = pop_lsb(b);
-+                    IndexType    feature = feature_index(attacker, from, to, attacked);
-+                    if (feature >= Dimensions)
-+                        feature = feature_index(attacked, to, from, attacker);
-+                    features[part + rows[int(from) ^ turn][int(to) ^ turn]] = u16(feature);
-+                }
-+            }
-         }
--    }
-+    return features;
-+}
-+
-+void dbg_threats(std::ostream& os);
-+void dbg_threats(std::ostream& os) {
-+    const auto f = FullThreats::features_of_rows();
-+    const auto p = features_plain(), t = features_all_targets(), i = features_if();
-+    os << "now" << dbg_hash(f.data(), f.size()) << ",plain" << dbg_hash(p.data(), p.size()) << ",targets"
-+       << dbg_hash(t.data(), t.size()) << ",if" << dbg_hash(i.data(), i.size());
-+    int n = 0;
-+    for (size_t k = 0; k < f.size(); ++k)
-+        if (f[k] != p[k] && ++n <= 12)
-+            os << "," << k << ":" << f[k] << "/" << p[k];
-+    os << ",differ" << n;
+-        }
++        const IndexType index = make_index(perspective, dirty.pc(), dirty.pc_sq(),
++                                           dirty.threatened_sq(), dirty.threatened_pc(), ksq);
++        lists.push(RowLists::fetched_row(weights, index), dirty.add() != takeBack,
++                   index < Dimensions);
+     }
  }
  
- }  // namespace Stockfish::Eval::NNUE::Features
 diff --git a/src/nnue/features/full_threats.h b/src/nnue/features/full_threats.h
 index edc3e10f6..e57b0aa7b 100644
 --- a/src/nnue/features/full_threats.h
@@ -535,20 +460,19 @@ index e4e8f096d..4a27a498c 100644
      // Returns whether the change stored in this DirtyPiece means that a full
      // accumulator refresh is required
 diff --git a/src/nnue/features/pp_3wide.cpp b/src/nnue/features/pp_3wide.cpp
-index f8a5d446a..5f3098b11 100644
+index f8a5d446a..531fe1c3f 100644
 --- a/src/nnue/features/pp_3wide.cpp
 +++ b/src/nnue/features/pp_3wide.cpp
-@@ -19,8 +19,9 @@
+@@ -19,7 +19,8 @@
  #include "pp_3wide.h"
  
  #include <algorithm>
 -#include <cassert>
 +#include <array>
++#include <initializer_list>
  
-+#include <ostream>
  #include "../../bitboard.h"
  #include "../../misc.h"
- #include "../../position.h"
 @@ -29,116 +30,111 @@
  
  namespace Stockfish::Eval::NNUE::Features {
@@ -654,15 +578,15 @@ index f8a5d446a..5f3098b11 100644
 +                            const int id0 = pawn_id(color, a ^ (7 * half));
 +                            const int id1 = pawn_id(color ^ mixed, b ^ (7 * half));
 +                            const int hi = std::max(id0, id1), lo = std::min(id0, id1);
-+
+ 
+-    // Enumerate changed pawns and their partners once for all requested perspectives.
 +                            features[(row ^ color ^ (2 * half)) - IndexBase] =
 +                              u16(hi * (hi - 1) / 2 + lo);
 +                        }
 +
 +    return features;
 +}
- 
--    // Enumerate changed pawns and their partners once for all requested perspectives.
++
 +// Calls push(index) for the rows of every pair of the updated pawns with each other and with the
 +// unchanged ones
 +template<typename Push>
@@ -756,7 +680,7 @@ index f8a5d446a..5f3098b11 100644
      const Bitboard whiteBefore = diff.before[WHITE];
      const Bitboard blackBefore = diff.before[BLACK];
      const Bitboard whiteAfter  = diff.after[WHITE];
-@@ -147,44 +143,30 @@ static void append_changed_indices_impl(Color perspective,
+@@ -147,44 +143,14 @@ static void append_changed_indices_impl(Color perspective,
      if (whiteBefore == whiteAfter && blackBefore == blackAfter)
          return;
  
@@ -766,23 +690,15 @@ index f8a5d446a..5f3098b11 100644
 -    append_indices_impl<N>(perspective, ksq,
 -                           (whiteBefore & ~whiteAfter) | (blackBefore & ~blackAfter), whiteBefore,
 -                           blackBefore, removed, prefetchBase, prefetchStride);
-+    for_each_pair(perspective, ksq, (whiteAfter & ~whiteBefore) | (blackAfter & ~blackBefore),
-+                  whiteAfter, blackAfter, [&](IndexType index) {
-+                      lists.push(RowLists::fetched_row(weights, index), !takeBack);
-+                  });
-+    for_each_pair(perspective, ksq, (whiteBefore & ~whiteAfter) | (blackBefore & ~blackAfter),
-+                  whiteBefore, blackBefore, [&](IndexType index) {
-+                      lists.push(RowLists::fetched_row(weights, index), takeBack);
-+                  });
- }
- 
+-}
+-
 -void PP_3Wide::append_active_indices(Color perspective, const Position& pos, IndexList& active) {
 -    const Bitboard white = pos.pieces(WHITE, PAWN);
 -    const Bitboard black = pos.pieces(BLACK, PAWN);
 -    append_indices_impl<1>(perspective, {pos.square<KING>(perspective)}, white | black, white,
 -                           black, {&active}, nullptr, 0);
 -}
- 
+-
 -void PP_3Wide::append_changed_indices(Color                   perspective,
 -                                      Square                  ksq,
 -                                      const DiffType&         diff,
@@ -792,14 +708,8 @@ index f8a5d446a..5f3098b11 100644
 -                                      IndexType               prefetchStride) {
 -    append_changed_indices_impl<1>(perspective, {ksq}, diff, {&removed}, {&added}, prefetchBase,
 -                                   prefetchStride);
-+template<typename T>
-+static unsigned dbg_hash(const T* p, size_t n) {
-+    unsigned h = 2166136261u;
-+    for (size_t i = 0; i < n; ++i)
-+        h = (h ^ unsigned(((const volatile T*) p)[i])) * 16777619u;
-+    return h;
- }
- 
+-}
+-
 -void PP_3Wide::append_changed_indices_both(Square                  white_ksq,
 -                                           Square                  black_ksq,
 -                                           const DiffType&         diff,
@@ -812,11 +722,14 @@ index f8a5d446a..5f3098b11 100644
 -    append_changed_indices_impl<2>(WHITE, {white_ksq, black_ksq}, diff,
 -                                   {&white_removed, &black_removed}, {&white_added, &black_added},
 -                                   prefetchBase, prefetchStride);
-+void dbg_pairs(std::ostream& os);
-+void dbg_pairs(std::ostream& os) {
-+    os << ",g" << dbg_hash(&pair_lut.rows[0][0][0], 2 * 4096) << ",h" << pair_lut.end;
-+    const auto f = PP_3Wide::features_of_rows();
-+    os << ",i" << dbg_hash(f.data(), f.size());
++    for_each_pair(perspective, ksq, (whiteAfter & ~whiteBefore) | (blackAfter & ~blackBefore),
++                  whiteAfter, blackAfter, [&](IndexType index) {
++                      lists.push(RowLists::fetched_row(weights, index), !takeBack);
++                  });
++    for_each_pair(perspective, ksq, (whiteBefore & ~whiteAfter) | (blackBefore & ~blackAfter),
++                  whiteBefore, blackBefore, [&](IndexType index) {
++                      lists.push(RowLists::fetched_row(weights, index), takeBack);
++                  });
  }
  
  }  // namespace Stockfish::Eval::NNUE::Features
@@ -955,46 +868,126 @@ index 81c26334a..c51dda384 100644
                     AccumulatorStack&  accumulatorStack,
                     AccumulatorCaches& cache) const;
 diff --git a/src/nnue/nnue_accumulator.cpp b/src/nnue/nnue_accumulator.cpp
-index 36208a313..823faabc3 100644
+index 36208a313..88ee82d3d 100644
 --- a/src/nnue/nnue_accumulator.cpp
 +++ b/src/nnue/nnue_accumulator.cpp
-@@ -22,8 +22,8 @@
+@@ -21,8 +21,8 @@
+ #include <algorithm>
  #include <array>
  #include <cassert>
++#include <initializer_list>
  #include <new>
 -#include <type_traits>  // IWYU pragma: keep
  
-+#include <ostream>
  #include "../bitboard.h"
  #include "../misc.h"
- #include "../position.h"
-@@ -91,10 +91,25 @@ void AccumulatorStack::pop() noexcept {
-     size--;
+@@ -39,13 +39,53 @@ using namespace SIMD;
+ 
+ namespace {
+ 
++// Whether the second of two moves takes the piece that was moved by the first. All that came with
++// this piece on its new square goes with it again, up to a third of the rows of both updates, so
++// they are made as one. The accumulator in between is seldom needed later on, and is made then.
++bool taken_at_once(const Dirties& first, const Dirties& second) {
++    return first.dirtyPiece.to != SQ_NONE
++        && first.dirtyPiece.to == second.dirtyPiece.remove_sq
++        // There has to be room for the threats of both
++        && first.dirtyThreats.list.size() + second.dirtyThreats.list.size() <= 80;
++}
++
++// What two such moves change together
++struct TwoMoves {
++    Dirties    changes;
++    DirtyPiece secondPiece;
++
++    TwoMoves(const Dirties& first, const Dirties& second) :
++        secondPiece(second.dirtyPiece) {
++        const Piece  pc = first.dirtyPiece.pc;
++        const Square sq = first.dirtyPiece.to;
++
++        changes.dirtyPiece    = first.dirtyPiece;
++        changes.dirtyPiece.to = SQ_NONE;
++        secondPiece.remove_sq = SQ_NONE;
++
++        // Neither the threats of the taken piece nor those against it
++        for (const auto* threats : {&first.dirtyThreats, &second.dirtyThreats})
++            for (const DirtyThreat& t : threats->list)
++                changes.dirtyThreats.list.push_back_if(
++                  t, (t.pc() != pc || t.pc_sq() != sq)
++                       && (t.threatened_pc() != pc || t.threatened_sq() != sq));
++
++        for (Color c : {WHITE, BLACK})
++        {
++            changes.dirtyPawnPairs.before[c] = first.dirtyPawnPairs.before[c];
++            changes.dirtyPawnPairs.after[c]  = second.dirtyPawnPairs.after[c];
++        }
++    }
++};
++
+ template<bool Forward>
+ void update_accumulator_incremental(Color                     perspective,
+                                     const FeatureTransformer& featureTransformer,
+                                     const Square              ksq,
+                                     int                       psqBlock,
+                                     AccumulatorState&         target_state,
+-                                    const AccumulatorState&   computed);
++                                    const AccumulatorState&   computed,
++                                    const TwoMoves*           two = nullptr);
+ 
+ void update_accumulator_incremental_both(const FeatureTransformer& featureTransformer,
+                                          Square                    white_ksq,
+@@ -53,7 +93,8 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
+                                          int                       whiteBlock,
+                                          int                       blackBlock,
+                                          AccumulatorState&         target_state,
+-                                         const AccumulatorState&   computed);
++                                         const AccumulatorState&   computed,
++                                         const TwoMoves*           two = nullptr);
+ 
+ void update_accumulator_refresh_cache(Color                     perspective,
+                                       const FeatureTransformer& featureTransformer,
+@@ -178,8 +219,17 @@ void AccumulatorStack::forward_update_incremental(Color                     pers
+     assert(accumulators[begin].computed[perspective]);
+ 
+     for (usize next = begin + 1; next < end; next++)
+-        update_accumulator_incremental<true>(perspective, featureTransformer, ksq, psqBlock,
+-                                             accumulators[next], accumulators[next - 1]);
++        if (next + 1 < end && taken_at_once(accumulators[next], accumulators[next + 1]))
++        {
++            const TwoMoves two(accumulators[next], accumulators[next + 1]);
++            update_accumulator_incremental<true>(perspective, featureTransformer, ksq, psqBlock,
++                                                 accumulators[next + 1], accumulators[next - 1],
++                                                 &two);
++            next++;
++        }
++        else
++            update_accumulator_incremental<true>(perspective, featureTransformer, ksq, psqBlock,
++                                                 accumulators[next], accumulators[next - 1]);
  }
  
-+static unsigned dbg_net[4];
-+
- void AccumulatorStack::evaluate(const Position&           pos,
-                                 const FeatureTransformer& featureTransformer,
-                                 // Silence spurious warning on GCC 10
-                                 [[maybe_unused]] AccumulatorCaches& cache) noexcept {
-+    if (!dbg_net[3])
-+    {
-+        const auto h = [](const i8* p, usize n) {
-+            unsigned x = 2166136261u;
-+            for (usize i = 0; i < n; ++i)
-+                x = (x ^ unsigned(p[i])) * 16777619u;
-+            return x;
-+        };
-+        dbg_net[0] = h(featureTransformer.threatAndPpWeights.data(), featureTransformer.threatAndPpWeights.size());
-+        dbg_net[1] = h(featureTransformer.weights.data(), featureTransformer.weights.size());
-+        dbg_net[2] = unsigned(reinterpret_cast<std::uintptr_t>(featureTransformer.threatAndPpWeights.data()) & 4095);
-+        dbg_net[3] = 1;
-+    }
-     const usize last_white = find_last_usable_accumulator(WHITE, pos);
-     const usize last_black = find_last_usable_accumulator(BLACK, pos);
+ void AccumulatorStack::backward_update_incremental(Color                     perspective,
+@@ -226,8 +276,18 @@ void AccumulatorStack::forward_update_incremental_both(const Position&
+                                              accumulators[next], accumulators[next - 1]);
  
-@@ -257,18 +272,6 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
+     for (usize next = shared_begin + 1; next < size; ++next)
+-        update_accumulator_incremental_both(featureTransformer, white_ksq, black_ksq, whiteBlock,
+-                                            blackBlock, accumulators[next], accumulators[next - 1]);
++        if (next + 1 < size && taken_at_once(accumulators[next], accumulators[next + 1]))
++        {
++            const TwoMoves two(accumulators[next], accumulators[next + 1]);
++            update_accumulator_incremental_both(featureTransformer, white_ksq, black_ksq,
++                                                whiteBlock, blackBlock, accumulators[next + 1],
++                                                accumulators[next - 1], &two);
++            ++next;
++        }
++        else
++            update_accumulator_incremental_both(featureTransformer, white_ksq, black_ksq,
++                                                whiteBlock, blackBlock, accumulators[next],
++                                                accumulators[next - 1]);
+ 
+     assert(latest().computed[WHITE]);
+     assert(latest().computed[BLACK]);
+@@ -257,18 +317,6 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
  
  sf_always_inline void increment_index(IndexType& j) { j += __riscv_vsetvl_e16m8(Dimensions - j); }
  
@@ -1013,7 +1006,7 @@ index 36208a313..823faabc3 100644
  template<int sign>
  sf_always_inline Tile apply_feature_single(IndexType j, Tile acc, const i8* data) {
      static_assert(sign == +1 || sign == -1);
-@@ -341,84 +344,57 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
+@@ -341,84 +389,57 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
  
  sf_always_inline void increment_index(IndexType& j) { j += Tiling::TileHeight; }
  
@@ -1061,6 +1054,20 @@ index 36208a313..823faabc3 100644
      static_assert(sign == +1 || sign == -1);
      [[maybe_unused]] auto* column = reinterpret_cast<const vec_i8_t*>(data);
 -    #ifdef USE_NEON
+-    UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
+-    {
+-        if constexpr (sign == +1)
+-        {
+-            acc[k]     = vaddw_s8(acc[k], vget_low_s8(column[k / 2]));
+-            acc[k + 1] = vaddw_high_s8(acc[k + 1], column[k / 2]);
+-        }
+-        else
+-        {
+-            acc[k]     = vsubw_s8(acc[k], vget_low_s8(column[k / 2]));
+-            acc[k + 1] = vsubw_high_s8(acc[k + 1], column[k / 2]);
+-        }
+-    }
+-    #elif defined(USE_LSX) && !defined(USE_LASX)
 +        #ifdef USE_NEON
 +    // One address for the whole tile instead of an index for each vector, so that the weights can
 +    // be loaded two vectors at a time
@@ -1071,35 +1078,21 @@ index 36208a313..823faabc3 100644
 +        opt_barrier(weights);  // both halves are used, and GCC would load the lower one again
          if constexpr (sign == +1)
          {
--            acc[k]     = vaddw_s8(acc[k], vget_low_s8(column[k / 2]));
--            acc[k + 1] = vaddw_high_s8(acc[k + 1], column[k / 2]);
+-            const __m128i weight = __lsx_vld(reinterpret_cast<const void*>(&column[k]), 0);
+-            acc[k]               = vec_add_16(acc[k], __lsx_vsllwil_h_b(weight, 0));
+-            acc[k + 1]           = vec_add_16(acc[k + 1], __lsx_vexth_h_b(weight));
 +            acc[k]     = vaddw_s8(acc[k], vget_low_s8(weights));
 +            acc[k + 1] = vaddw_high_s8(acc[k + 1], weights);
          }
          else
          {
--            acc[k]     = vsubw_s8(acc[k], vget_low_s8(column[k / 2]));
--            acc[k + 1] = vsubw_high_s8(acc[k + 1], column[k / 2]);
+-            const __m128i weight = __lsx_vld(reinterpret_cast<const void*>(&column[k]), 0);
+-            acc[k]               = vec_sub_16(acc[k], __lsx_vsllwil_h_b(weight, 0));
+-            acc[k + 1]           = vec_sub_16(acc[k + 1], __lsx_vexth_h_b(weight));
 +            acc[k]     = vsubw_s8(acc[k], vget_low_s8(weights));
 +            acc[k + 1] = vsubw_high_s8(acc[k + 1], weights);
          }
      }
--    #elif defined(USE_LSX) && !defined(USE_LASX)
--    UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
--    {
--        if constexpr (sign == +1)
--        {
--            const __m128i weight = __lsx_vld(reinterpret_cast<const void*>(&column[k]), 0);
--            acc[k]               = vec_add_16(acc[k], __lsx_vsllwil_h_b(weight, 0));
--            acc[k + 1]           = vec_add_16(acc[k + 1], __lsx_vexth_h_b(weight));
--        }
--        else
--        {
--            const __m128i weight = __lsx_vld(reinterpret_cast<const void*>(&column[k]), 0);
--            acc[k]               = vec_sub_16(acc[k], __lsx_vsllwil_h_b(weight, 0));
--            acc[k + 1]           = vec_sub_16(acc[k + 1], __lsx_vexth_h_b(weight));
--        }
--    }
 -    #elif defined(USE_PAIRED_WIDENING_ADD) \
 -      || (defined(USE_SSE2) && !defined(__wasm__) && !defined(__VSX__))
 +        #elif defined(USE_SSE2) && !defined(__wasm__) && !defined(__VSX__)
@@ -1125,7 +1118,7 @@ index 36208a313..823faabc3 100644
          if constexpr (sign == +1)
          {
              acc[k]     = vec_add_16(acc[k], lo);
-@@ -430,262 +406,146 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
+@@ -430,262 +451,146 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
              acc[k + 1] = vec_sub_16(acc[k + 1], hi);
          }
      }
@@ -1368,7 +1361,7 @@ index 36208a313..823faabc3 100644
 +// All changes of accumulators go through this one function: its code is large, and there is
 +// nothing to gain from copies for the different kinds of updates, which would push each other and
 +// the rest of the search out of the instruction cache.
-+void update_accumulator(const i16* from, i16* to, RowLists& lists) {
++sf_never_inline void update_accumulator(const i16* from, i16* to, RowLists& lists) {
 +    // First the rows to subtract, then those to add
 +    const i8** rows    = lists.removed;
 +    const int  removed = int(&lists.rows[MaxRows] - rows);
@@ -1491,7 +1484,14 @@ index 36208a313..823faabc3 100644
  }
  
  template<bool Forward>
-@@ -699,44 +559,22 @@ void update_accumulator_incremental(Color                     perspective,
+@@ -694,49 +599,31 @@ void update_accumulator_incremental(Color                     perspective,
+                                     const Square              ksq,
+                                     int                       psqBlock,
+                                     AccumulatorState&         target_state,
+-                                    const AccumulatorState&   computed) {
++                                    const AccumulatorState&   computed,
++                                    const TwoMoves*           two) {
+ 
      assert(computed.computed[perspective]);
      assert(!target_state.computed[perspective]);
  
@@ -1507,12 +1507,7 @@ index 36208a313..823faabc3 100644
 -    const auto& dirtyPawnPairs = Forward ? target_state.dirtyPawnPairs : computed.dirtyPawnPairs;
 -
 -    const auto* psqWeights = featureTransformer.psq_weights(psqBlock);
-+    // The lists have room for all features that can be active at a time, and an update changes
-+    // fewer of them.
-+    const Dirties& dirties    = Forward ? target_state : computed;
-+    const auto*    psqWeights = featureTransformer.psq_weights(psqBlock);
-+    const auto*    thrWeights = featureTransformer.threatAndPpWeights.data();
- 
+-
 -    // Used solely for prefetching
 -    const auto* threatPpBase = &featureTransformer.threatAndPpWeights[0];
 -    IndexType   pfStride     = FeatureTransformer::OutputDimensions;
@@ -1535,22 +1530,41 @@ index 36208a313..823faabc3 100644
 -        PairFeatureSet::append_changed_indices(perspective, ksq, dirtyPawnPairs, thrAdded,
 -                                               thrRemoved, threatPpBase, pfStride);
 -    }
+-
+-    apply_combined(perspective, featureTransformer, computed, target_state, psqAdded, psqRemoved,
+-                   thrAdded, thrRemoved, psqWeights);
++    // The lists have room for all features that can be active at a time, and an update changes
++    // fewer of them.
++    const Dirties& dirties    = two ? two->changes : Forward ? target_state : computed;
++    const auto*    psqWeights = featureTransformer.psq_weights(psqBlock);
++    const auto*    thrWeights = featureTransformer.threatAndPpWeights.data();
++
 +    RowLists lists;
 +    PSQFeatureSet::list_changed_rows(perspective, ksq, dirties.dirtyPiece, psqWeights, lists,
 +                                     !Forward);
++    if (two)
++        PSQFeatureSet::list_changed_rows(perspective, ksq, two->secondPiece, psqWeights, lists,
++                                         false);
 +    ThreatFeatureSet::list_changed_rows(perspective, ksq, dirties.dirtyThreats, thrWeights, lists,
 +                                        !Forward);
 +    PairFeatureSet::list_changed_rows(perspective, ksq, dirties.dirtyPawnPairs, thrWeights, lists,
 +                                      !Forward);
- 
--    apply_combined(perspective, featureTransformer, computed, target_state, psqAdded, psqRemoved,
--                   thrAdded, thrRemoved, psqWeights);
++
 +    update_accumulator(computed.accumulation[perspective].data(),
 +                       target_state.accumulation[perspective].data(), lists);
  
      target_state.computed[perspective] = true;
  }
-@@ -754,32 +592,24 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
+@@ -747,39 +634,42 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
+                                          int                       whiteBlock,
+                                          int                       blackBlock,
+                                          AccumulatorState&         target_state,
+-                                         const AccumulatorState&   computed) {
++                                         const AccumulatorState&   computed,
++                                         const TwoMoves*           two) {
+ 
+     assert(computed.computed[WHITE]);
+     assert(computed.computed[BLACK]);
      assert(!target_state.computed[WHITE]);
      assert(!target_state.computed[BLACK]);
  
@@ -1580,18 +1594,28 @@ index 36208a313..823faabc3 100644
 -                   psq_removed[WHITE], thr_added[WHITE], thr_removed[WHITE], white_psq_weights);
 -    apply_combined(BLACK, featureTransformer, computed, target_state, psq_added[BLACK],
 -                   psq_removed[BLACK], thr_added[BLACK], thr_removed[BLACK], black_psq_weights);
-+    const auto* thrWeights = featureTransformer.threatAndPpWeights.data();
-+    RowLists    white, black;
++    const Dirties& dirties      = two ? two->changes : target_state;
++    const auto*    whiteWeights = featureTransformer.psq_weights(whiteBlock);
++    const auto*    blackWeights = featureTransformer.psq_weights(blackBlock);
++    const auto*    thrWeights   = featureTransformer.threatAndPpWeights.data();
++    RowLists       white, black;
 +
-+    PSQFeatureSet::list_changed_rows(WHITE, white_ksq, target_state.dirtyPiece,
-+                                     featureTransformer.psq_weights(whiteBlock), white, false);
-+    PSQFeatureSet::list_changed_rows(BLACK, black_ksq, target_state.dirtyPiece,
-+                                     featureTransformer.psq_weights(blackBlock), black, false);
++    PSQFeatureSet::list_changed_rows(WHITE, white_ksq, dirties.dirtyPiece, whiteWeights, white,
++                                     false);
++    PSQFeatureSet::list_changed_rows(BLACK, black_ksq, dirties.dirtyPiece, blackWeights, black,
++                                     false);
++    if (two)
++    {
++        PSQFeatureSet::list_changed_rows(WHITE, white_ksq, two->secondPiece, whiteWeights, white,
++                                         false);
++        PSQFeatureSet::list_changed_rows(BLACK, black_ksq, two->secondPiece, blackWeights, black,
++                                         false);
++    }
 +
-+    ThreatFeatureSet::list_changed_rows(WHITE, white_ksq, target_state.dirtyThreats, thrWeights,
-+                                        white, false);
-+    PairFeatureSet::list_changed_rows(WHITE, white_ksq, target_state.dirtyPawnPairs, thrWeights,
-+                                      white, false);
++    ThreatFeatureSet::list_changed_rows(WHITE, white_ksq, dirties.dirtyThreats, thrWeights, white,
++                                        false);
++    PairFeatureSet::list_changed_rows(WHITE, white_ksq, dirties.dirtyPawnPairs, thrWeights, white,
++                                      false);
 +    black.push_turned(white, OrientTBL[white_ksq] == OrientTBL[black_ksq]);
 +
 +    update_accumulator(computed.accumulation[WHITE].data(), target_state.accumulation[WHITE].data(),
@@ -1601,7 +1625,7 @@ index 36208a313..823faabc3 100644
  
      target_state.computed[WHITE] = true;
      target_state.computed[BLACK] = true;
-@@ -888,38 +718,53 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
+@@ -888,38 +778,53 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
  #endif
  }
  
@@ -1675,7 +1699,7 @@ index 36208a313..823faabc3 100644
  }
  
  void undo_dirty_piece(const DirtyPiece&             dirtyPiece,
-@@ -955,37 +800,21 @@ void update_accumulator_refresh_cache(Color                     perspective,
+@@ -955,37 +860,21 @@ void update_accumulator_refresh_cache(Color                     perspective,
                                        AccumulatorState&         accumulator,
                                        AccumulatorCaches&        cache) {
  
@@ -1724,7 +1748,7 @@ index 36208a313..823faabc3 100644
  }
  
  }
-@@ -1037,75 +866,52 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
+@@ -1037,71 +926,29 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
      Bitboard previousPieceBB = pieceBB;
      undo_dirty_piece(dirtyPiece, previousPieces, previousPieceBB);
  
@@ -1732,45 +1756,26 @@ index 36208a313..823faabc3 100644
 -    auto&       newEntry      = cache[psqBlock][ksq][perspective];
 -    const auto* oldPsqWeights = featureTransformer.psq_weights(oldBlock);
 -    const auto* psqWeights    = featureTransformer.psq_weights(psqBlock);
-+    auto& oldEntry = cache[oldBlock][oldKsq][perspective];
-+    auto& newEntry = cache[psqBlock][ksq][perspective];
- 
+-
 -    // "Remove" means we need to remove them from the cache entry,
 -    // "Add" means add them to the entry to get the accumulator we want
 -    PSQFeatureSet::IndexList oldRemove, oldAdd, newRemove, newAdd;
-+    update_cache_entry(oldEntry, perspective, oldKsq, previousPieces, previousPieceBB,
-+                       featureTransformer.psq_weights(oldBlock));
-+    update_cache_entry(newEntry, perspective, ksq, pieces, pieceBB,
-+                       featureTransformer.psq_weights(psqBlock));
- 
+-
 -    append_changed_psq_indices(perspective, oldKsq, oldEntry.pieces, oldEntry.pieceBB,
 -                               previousPieces, previousPieceBB, oldRemove, oldAdd);
 -    append_changed_psq_indices(perspective, ksq, newEntry.pieces, newEntry.pieceBB, pieces, pieceBB,
 -                               newRemove, newAdd);
 -    prefetch_psq_rows(oldPsqWeights, oldRemove, oldAdd);
 -    prefetch_psq_rows(psqWeights, newRemove, newAdd);
-+    // Changing the threats and pp features of the old accumulator gives all the threats and pp
-+    // weights that we need
-+    const auto* thrWeights = featureTransformer.threatAndPpWeights.data();
-+    auto&       toAcc      = target.accumulation[perspective];
- 
+-
 -    if (oldRemove.size() + oldAdd.size() > 0)
 -    {
 -        for (IndexType j = 0; j < Dimensions; increment_index(j))
 -        {
 -            Tile acc = load_tile(j, oldEntry.accumulation.data());
-+    RowLists lists;
-+    ThreatFeatureSet::list_changed_rows(perspective, ksq, target.dirtyThreats, thrWeights, lists,
-+                                        false);
-+    PairFeatureSet::list_changed_rows(perspective, ksq, target.dirtyPawnPairs, thrWeights, lists,
-+                                      false);
-+    update_accumulator(accumulators[idx - 1].accumulation[perspective].data(), toAcc.data(), lists);
- 
+-
 -            acc = apply_psq_features(j, acc, oldRemove, oldAdd, featureTransformer, oldPsqWeights);
-+    // But it has a whole bunch of psq weights for the wrong king bucket or block, which we need to
-+    // replace, with the help of the cached psq accumulations of both
-+    exchange_psq(toAcc.data(), oldEntry.accumulation.data(), newEntry.accumulation.data());
- 
+-
 -            store_tile(j, oldEntry.accumulation.data(), acc);
 -        }
 -
@@ -1806,37 +1811,38 @@ index 36208a313..823faabc3 100644
 -
 -        acc = apply_threat_features<-1>(j, acc, thrRemoved, featureTransformer);
 -        acc = apply_threat_features<+1>(j, acc, thrAdded, featureTransformer);
-+    target.computed[perspective] = true;
- 
+-
 -        store_tile(j, toAcc.data(), acc);
 -    }
-+    return true;
-+}
- 
+-
 -    newEntry.pieces  = pieces;
 -    newEntry.pieceBB = pieceBB;
-+}
++    auto& oldEntry = cache[oldBlock][oldKsq][perspective];
++    auto& newEntry = cache[psqBlock][ksq][perspective];
++
++    update_cache_entry(oldEntry, perspective, oldKsq, previousPieces, previousPieceBB,
++                       featureTransformer.psq_weights(oldBlock));
++    update_cache_entry(newEntry, perspective, ksq, pieces, pieceBB,
++                       featureTransformer.psq_weights(psqBlock));
++
++    // Changing the threats and pp features of the old accumulator gives all the threats and pp
++    // weights that we need
++    const auto* thrWeights = featureTransformer.threatAndPpWeights.data();
++    auto&       toAcc      = target.accumulation[perspective];
++
++    RowLists lists;
++    ThreatFeatureSet::list_changed_rows(perspective, ksq, target.dirtyThreats, thrWeights, lists,
++                                        false);
++    PairFeatureSet::list_changed_rows(perspective, ksq, target.dirtyPawnPairs, thrWeights, lists,
++                                      false);
++    update_accumulator(accumulators[idx - 1].accumulation[perspective].data(), toAcc.data(), lists);
++
++    // But it has a whole bunch of psq weights for the wrong king bucket or block, which we need to
++    // replace, with the help of the cached psq accumulations of both
++    exchange_psq(toAcc.data(), oldEntry.accumulation.data(), newEntry.accumulation.data());
  
--    target.computed[perspective] = true;
-+namespace Stockfish::Eval::NNUE {
+     target.computed[perspective] = true;
  
--    return true;
-+template<typename T>
-+static unsigned dbg_hash(const T* p, usize n) {
-+    unsigned h = 2166136261u;
-+    for (usize i = 0; i < n; ++i)
-+        h = (h ^ unsigned(((const volatile T*) p)[i])) * 16777619u;
-+    return h;
- }
- 
-+void dbg_accumulator(std::ostream& os);
-+void dbg_accumulator(std::ostream& os) {
-+#if defined(USE_PAIRED_WIDENING_ADD)
-+    os << ",j" << dbg_hash(RowSigns.data(), RowSigns.size()) << ",k" << dbg_hash(ZeroRow.data(), ZeroRow.size());
-+#endif
-+    os << ",l" << dbg_net[0] << ",m" << dbg_net[1] << ",n" << dbg_net[2] << ",o" << dbg_net[3];
-+}
- }
 diff --git a/src/nnue/nnue_architecture.h b/src/nnue/nnue_architecture.h
 index 0db11279f..12990ad83 100644
 --- a/src/nnue/nnue_architecture.h
@@ -2240,29 +2246,3 @@ index 16ed4be06..4616f1258 100644
      #define vec_mulhi_8 __lsx_vmuh_bu
      #define vec_srli_8 __lsx_vsrli_b
  
-diff --git a/src/uci.cpp b/src/uci.cpp
-index 57624c8ec..498dfab66 100644
---- a/src/uci.cpp
-+++ b/src/uci.cpp
-@@ -43,6 +43,9 @@
- #include "types.h"
- #include "ucioption.h"
- 
-+namespace Stockfish::Eval::NNUE::Features { void dbg_threats(std::ostream&); void dbg_pairs(std::ostream&); }
-+namespace Stockfish::Eval::NNUE { void dbg_accumulator(std::ostream&); }
-+
- namespace Stockfish {
- 
- using Time = std::chrono::steady_clock;
-@@ -309,6 +312,11 @@ void UCIEngine::bench(std::istream& args) {
- 
-     dbg_print();
- 
-+    std::cerr << "\nNodes searched  : ";
-+    Eval::NNUE::Features::dbg_threats(std::cerr);
-+    Eval::NNUE::Features::dbg_pairs(std::cerr);
-+    Eval::NNUE::dbg_accumulator(std::cerr);
-+
-     std::cerr << "\n==========================="    //
-               << "\nTotal time (ms) : " << elapsed  //
-               << "\nNodes searched  : " << nodes    //

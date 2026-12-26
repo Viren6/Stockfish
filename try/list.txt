@@ -1,1 +1,4 @@
-rows 2753196 all
+row_order 2753196 all
+two_moves 2753196 all
+accumulator 2753196 all
+first 2753196 all
