@@ -1,0 +1,386 @@
+diff --git a/src/nnue/layers/affine_transform_sparse_input.h b/src/nnue/layers/affine_transform_sparse_input.h
+index 509724497..7730aacd6 100644
+--- a/src/nnue/layers/affine_transform_sparse_input.h
++++ b/src/nnue/layers/affine_transform_sparse_input.h
+@@ -139,8 +139,9 @@ class AffineTransformSparseInput {
+     #elif defined(USE_NEON_DOTPROD)
+         using invec_t  = int8x16_t;
+         using outvec_t = int32x4_t;
+-        #define vec_set_32(a) vreinterpretq_s8_u32(vdupq_n_u32(a))
+-        #define vec_add_dpbusd_32 SIMD::dotprod_m128_add_dpbusd_epi32
++        #define vec_add_32 vaddq_s32
++        #define vec_set_32 vdupq_n_s32
++        #define vec_add_dpbusd_32 SIMD::dotprod_m128_add_lane_epi32
+     #elif defined(USE_NEON)
+         using invec_t  = int8x16_t;
+         using outvec_t = int32x4_t;
+@@ -163,6 +164,8 @@ class AffineTransformSparseInput {
+         #define vec_load_32(a) __lasx_xvldrepl_w(reinterpret_cast<const void*>(a), 0)
+     #elif defined(USE_LSX)
+         #define vec_load_32(a) __lsx_vldrepl_w(reinterpret_cast<const void*>(a), 0)
++    #elif defined(USE_NEON_DOTPROD)
++        #define vec_load_32(a) SIMD::dotprod_m128_load_lane_32(a)
+     #else
+         #define vec_load_32(a) vec_set_32(load_as<i32>(a))
+     #endif
+@@ -171,11 +174,12 @@ class AffineTransformSparseInput {
+         // If we're using high-latency dot product instructions, split the accumulators
+         // into separate dependency chains and merge at the end
+         constexpr IndexType NumRegs =
+-    #if (defined(USE_VNNI) && defined(USE_AVX512)) || defined(USE_NEON_DOTPROD)
+-          // Most NEON impls have late forwarding of the vdotq accumulation,
+-          // making the split unnecessary, but Apple silicon does not.
++    #if defined(USE_VNNI) && defined(USE_AVX512)
+           3 * NumAccums;
+-    #elif defined(USE_AVXVNNI)
++    #elif defined(USE_AVXVNNI) || defined(USE_NEON_DOTPROD)
++          // Most NEON impls have late forwarding of the vdotq accumulation,
++          // making the split unnecessary, but Apple silicon does not. NEON
++          // does not have enough registers to split into three.
+           2 * NumAccums;
+     #else
+           // We don't split on AVX2/SSSE3 because the dependency chain is the
+@@ -188,12 +192,9 @@ class AffineTransformSparseInput {
+         UNROLLED_FOR (IndexType k = 0; k < NumAccums; ++k)
+             acc[k] = biasvec[k];
+ 
+-    #if defined(USE_AVXVNNI)
++    #if defined(USE_AVXVNNI) || defined(USE_NEON_DOTPROD)
+         UNROLLED_FOR (IndexType k = NumAccums; k < NumRegs; ++k)
+             acc[k] = vec_set_32(0);
+-    #elif defined(USE_NEON_DOTPROD)
+-        UNROLLED_FOR (IndexType k = NumAccums; k < NumRegs; ++k)
+-            acc[k] = vdupq_n_s32(0);
+     #endif
+ 
+         // convince GCC to not do weird pointer arithmetic in the following loops
+@@ -270,79 +271,34 @@ class AffineTransformSparseInput {
+             asm("" : "+r"(base_addr), "+r"(weights_base));  // opt barrier
+         #endif
+ 
+-        #if defined(USE_AVXVNNI)
++        #if defined(USE_AVXVNNI) || defined(USE_NEON_DOTPROD)
+             while (bits)
+             {
+-                const isize   i0   = pop_lsb(bits);
+-                const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
+-                const auto    col0 = reinterpret_cast<const invec_t*>(
++                const isize i0   = pop_lsb(bits);
++                const auto  in0  = vec_load_32(base_addr + i0 * sizeof(i32));
++                auto        col0 = reinterpret_cast<const invec_t*>(
+                   &weights_base[i0 * OutputDimensions * ChunkSize]);
+-
+-                if (!bits)
+-                {
+-                    for (IndexType l = 0; l < NumAccums; ++l)
+-                        vec_add_dpbusd_32(acc[l], in0, col0[l]);
+-                    break;
+-                }
+-
+-                const isize   i1   = pop_lsb(bits);
+-                const invec_t in1  = vec_load_32(base_addr + i1 * sizeof(i32));
+-                const auto    col1 = reinterpret_cast<const invec_t*>(
+-                  &weights_base[i1 * OutputDimensions * ChunkSize]);
+-
++            #if defined(USE_NEON_DOTPROD)
++                // One address for each column, not one for each of its vectors
++                SIMD::opt_barrier(col0);
++            #endif
+                 UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
+-                {
+                     vec_add_dpbusd_32(acc[l], in0, col0[l]);
+-                    vec_add_dpbusd_32(acc[l + NumAccums], in1, col1[l]);
+-                }
+-            }
+-        #elif defined(USE_NEON_DOTPROD)
+-            while (bits)
+-            {
+-                const isize i0 = pop_lsb(bits);
+-                if (!bits)
+-                {
+-                    const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
+-                    const auto    col0 = reinterpret_cast<const invec_t*>(
+-                      &weights_base[i0 * OutputDimensions * ChunkSize]);
+-                    UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
+-                        vec_add_dpbusd_32(acc[l], in0, col0[l]);
+-                    break;
+-                }
+ 
+-                const isize i1 = pop_lsb(bits);
++                // Only asked here, after the first column has been added. Otherwise GCC 13 keeps two
++                // copies of all accumulators and moves them in every round.
+                 if (!bits)
+-                {
+-                    const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
+-                    const invec_t in1  = vec_load_32(base_addr + i1 * sizeof(i32));
+-                    const auto    col0 = reinterpret_cast<const invec_t*>(
+-                      &weights_base[i0 * OutputDimensions * ChunkSize]);
+-                    const auto col1 = reinterpret_cast<const invec_t*>(
+-                      &weights_base[i1 * OutputDimensions * ChunkSize]);
+-                    UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
+-                    {
+-                        vec_add_dpbusd_32(acc[l], in0, col0[l]);
+-                        vec_add_dpbusd_32(acc[l + NumAccums], in1, col1[l]);
+-                    }
+                     break;
+-                }
+ 
+-                const isize   i2   = pop_lsb(bits);
+-                const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
+-                const invec_t in1  = vec_load_32(base_addr + i1 * sizeof(i32));
+-                const invec_t in2  = vec_load_32(base_addr + i2 * sizeof(i32));
+-                const auto    col0 = reinterpret_cast<const invec_t*>(
+-                  &weights_base[i0 * OutputDimensions * ChunkSize]);
+-                const auto col1 = reinterpret_cast<const invec_t*>(
++                const isize i1   = pop_lsb(bits);
++                const auto  in1  = vec_load_32(base_addr + i1 * sizeof(i32));
++                auto        col1 = reinterpret_cast<const invec_t*>(
+                   &weights_base[i1 * OutputDimensions * ChunkSize]);
+-                const auto col2 = reinterpret_cast<const invec_t*>(
+-                  &weights_base[i2 * OutputDimensions * ChunkSize]);
++            #if defined(USE_NEON_DOTPROD)
++                SIMD::opt_barrier(col1);
++            #endif
+                 UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
+-                {
+-                    vec_add_dpbusd_32(acc[l], in0, col0[l]);
+                     vec_add_dpbusd_32(acc[l + NumAccums], in1, col1[l]);
+-                    vec_add_dpbusd_32(acc[l + 2 * NumAccums], in2, col2[l]);
+-                }
+             }
+         #else
+             while (bits)
+@@ -364,12 +320,9 @@ class AffineTransformSparseInput {
+         #endif
+         }
+ 
+-        #if defined(USE_AVXVNNI)
++        #if defined(USE_AVXVNNI) || defined(USE_NEON_DOTPROD)
+         UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
+             acc[l] = vec_add_32(acc[l], acc[l + NumAccums]);
+-        #elif defined(USE_NEON_DOTPROD)
+-        UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
+-            acc[l] = vaddq_s32(vaddq_s32(acc[l], acc[l + NumAccums]), acc[l + 2 * NumAccums]);
+         #endif
+     #endif
+         outvec_t* outptr = reinterpret_cast<outvec_t*>(output);
+diff --git a/src/nnue/layers/sqr_clipped_relu.h b/src/nnue/layers/sqr_clipped_relu.h
+index d7a0482a7..4724bff02 100644
+--- a/src/nnue/layers/sqr_clipped_relu.h
++++ b/src/nnue/layers/sqr_clipped_relu.h
+@@ -199,10 +199,11 @@ class SqrClippedReLU {
+               vcombine_s16(vqmovn_s32(in[i * 4 + 2]), vqmovn_s32(in[i * 4 + 3]));
+             // Neon needs to shift by one more since the used simd instruction does
+             // `Saturating Doubling Multiply High` (doubling before shift by 16).
+-            const int16x8_t r0 = vshrq_n_s16(vqdmulhq_s16(words0, words0), SimdShiftAmount + 1);
+-            const int16x8_t r1 = vshrq_n_s16(vqdmulhq_s16(words1, words1), SimdShiftAmount + 1);
++            const int16x8_t sqr0 = vqdmulhq_s16(words0, words0);
++            const int16x8_t sqr1 = vqdmulhq_s16(words1, words1);
+ 
+-            out[i] = vcombine_s8(vqmovn_s16(r0), vqmovn_s16(r1));
++            out[i] = vcombine_s8(vqshrn_n_s16(sqr0, SimdShiftAmount + 1),
++                                 vqshrn_n_s16(sqr1, SimdShiftAmount + 1));
+         }
+         constexpr IndexType Start = NumChunks * 16;
+ 
+diff --git a/src/nnue/nnue_feature_transformer.h b/src/nnue/nnue_feature_transformer.h
+index b8c064745..85655d29b 100644
+--- a/src/nnue/nnue_feature_transformer.h
++++ b/src/nnue/nnue_feature_transformer.h
+@@ -211,6 +211,13 @@ class FeatureTransformer {
+         static_assert((HalfDimensions / 2) % OutputChunkSize == 0);
+         constexpr IndexType NumOutputChunks = HalfDimensions / 2 / OutputChunkSize;
+ 
++    #if (USE_NEON >= 8)
++        constexpr IndexType Step = 8;  // output vectors made at a time
++    #else
++        constexpr IndexType Step = 2;
++    #endif
++        static_assert(NumOutputChunks % Step == 0);
++
+         [[maybe_unused]] const vec_t   Zero  = vec_zero();
+         [[maybe_unused]] const vec_t   FtMax = vec_set_16(FtMaxVal);
+         [[maybe_unused]] constexpr int shift = 7;
+@@ -218,6 +225,7 @@ class FeatureTransformer {
+         const vec_t* in0 = reinterpret_cast<const vec_t*>(&accumulation[0]);
+         const vec_t* in1 = reinterpret_cast<const vec_t*>(&accumulation[HalfDimensions / 2]);
+         vec_t*       out = reinterpret_cast<vec_t*>(output + offset);
++        const vec_t* end = out + NumOutputChunks;
+ 
+         // Per the NNUE architecture, here we want to multiply pairs of
+         // clipped elements and divide the product by 512. To do this,
+@@ -251,17 +259,21 @@ class FeatureTransformer {
+         // value left by 7, and perform mulhi, which shifts the product
+         // right by 16 bits, then we will net a right shift of 9 bits.
+ 
+-        for (IndexType j = 0; j < NumOutputChunks; j += 2)
++        for (; out < end; in0 += 2 * Step, in1 += 2 * Step, out += Step)
+         {
+-            vec_t packed[2];
+-            UNROLLED_FOR (IndexType k = 0; k < 2; ++k)
++            // Three addresses that move on. Compilers would rather have one index for all of
++            // them, which they multiply and add again for every vector.
++            opt_barrier(in0);
++            opt_barrier(in1);
++            opt_barrier(out);
++
++            vec_t packed[Step];
++            UNROLLED_FOR (IndexType k = 0; k < Step; ++k)
+             {
+-                const IndexType i = (j + k) * 2;
+-
+-                vec_t acc0a = in0[i + 0];
+-                vec_t acc0b = in0[i + 1];
+-                vec_t acc1a = in1[i + 0];
+-                vec_t acc1b = in1[i + 1];
++                vec_t acc0a = in0[2 * k + 0];
++                vec_t acc0b = in0[2 * k + 1];
++                vec_t acc1a = in1[2 * k + 0];
++                vec_t acc1b = in1[2 * k + 1];
+ 
+                 static_assert(FtMaxVal == 255);
+ 
+@@ -292,10 +304,11 @@ class FeatureTransformer {
+                                                   23, 25, 27, 29, 31);
+                 vec_t result = wasm_u8x16_shr(merged, 1);
+     #else
+-                vec_t sum0a = vec_slli_16(vec_max_16(vec_min_16(acc0a, FtMax), Zero), shift);
+-                vec_t sum0b = vec_slli_16(vec_max_16(vec_min_16(acc0b, FtMax), Zero), shift);
+-                vec_t sum1a = vec_min_16(acc1a, FtMax);
+-                vec_t sum1b = vec_min_16(acc1b, FtMax);
++                // GCC only folds a load into the instruction if it is the second operand
++                vec_t sum0a = vec_slli_16(vec_max_16(vec_min_16(FtMax, acc0a), Zero), shift);
++                vec_t sum0b = vec_slli_16(vec_max_16(vec_min_16(FtMax, acc0b), Zero), shift);
++                vec_t sum1a = vec_min_16(FtMax, acc1a);
++                vec_t sum1b = vec_min_16(FtMax, acc1b);
+ 
+                 vec_t pa = vec_mulhi_16(sum0a, sum1a);
+                 vec_t pb = vec_mulhi_16(sum0b, sum1b);
+@@ -303,10 +316,14 @@ class FeatureTransformer {
+                 vec_t result = vec_packus_16(pa, pb);
+     #endif
+ 
+-                packed[k] = out[j + k] = result;
++                packed[k] = out[k] = result;
+             }
+ 
++    #if (USE_NEON >= 8)
++            cursor.record8(packed);
++    #else
+             cursor.record2(packed[0], packed[1]);
++    #endif
+         }
+ 
+ #elif defined(USE_RVV)
+diff --git a/src/nnue/nnz_helper.h b/src/nnue/nnz_helper.h
+index bb5d309d9..94b7a3dad 100644
+--- a/src/nnue/nnz_helper.h
++++ b/src/nnue/nnz_helper.h
+@@ -118,25 +118,33 @@ struct NNZInfo {
+             out = info.bitset + perspective * Dimensions / 64;
+         }
+ 
+-    #if (defined(USE_SSSE3) || defined(USE_LSX) || defined(USE_LASX) || (USE_NEON >= 8))
++    #if (USE_NEON >= 8)
++        // Eight vectors at a time, by pairwise operations: the largest byte of every chunk, one bit
++        // for it, and the bits of eight chunks added up to a byte
++        void record8(const SIMD::vec_t (&neurons)[8]) {
++            alignas(16) static constexpr u8 Bits[16] = {1, 2, 4, 8, 16, 32, 64, 128,
++                                                        1, 2, 4, 8, 16, 32, 64, 128};
++
++            const auto largest2 = [&](int i) {
++                return vpmaxq_u8(vreinterpretq_u8_s16(neurons[i]),
++                                 vreinterpretq_u8_s16(neurons[i + 1]));
++            };
++            const auto bits4 = [&](int i) {
++                const uint8x16_t largest = vpmaxq_u8(largest2(i), largest2(i + 2));
++                return vandq_u8(vtstq_u8(largest, largest), vld1q_u8(Bits));
++            };
++
++            uint8x16_t bits = vpaddq_u8(bits4(0), bits4(4));
++            bits            = vpaddq_u8(bits, bits);
++            bits            = vpaddq_u8(bits, bits);
++            vst1q_lane_u32(reinterpret_cast<u32*>(out), vreinterpretq_u32_u8(bits), 0);
++            out += 4;
++        }
++    #elif defined(USE_SSSE3) || defined(USE_LSX) || defined(USE_LASX)
+         void record2(SIMD::vec_t neurons1, SIMD::vec_t neurons2) {
+             using namespace SIMD;
+ 
+-        #ifdef USE_NEON
+-            alignas(16) static constexpr u16 Mask8[8] = {1, 16, 2, 32, 4, 64, 8, 128};
+-
+-            uint32x4_t n1 = vreinterpretq_u32_s16(neurons1);
+-            uint32x4_t n2 = vreinterpretq_u32_s16(neurons2);
+-
+-            const uint32x4_t t1 = vtstq_u32(n1, n1);
+-            const uint32x4_t t2 = vtstq_u32(n2, n2);
+-
+-            const uint16x8_t packed =
+-              vtrn1q_u16(vreinterpretq_u16_u32(t1), vreinterpretq_u16_u32(t2));
+-            const uint16x8_t bits = vandq_u16(packed, vld1q_u16(Mask8));
+-
+-            *out++ = vaddvq_u16(bits);
+-        #elif defined(__wasm__)
++        #if defined(__wasm__)
+             __m128i packed = _mm_packus_epi32(neurons1, neurons2);
+             packed         = _mm_packs_epi16(packed, packed);
+             *out++         = ~_mm_movemask_epi8(_mm_cmpeq_epi8(packed, _mm_setzero_si128()));
+diff --git a/src/nnue/simd.h b/src/nnue/simd.h
+index 16ed4be06..ee810ce57 100644
+--- a/src/nnue/simd.h
++++ b/src/nnue/simd.h
+@@ -46,11 +46,31 @@
+ 
+ #endif
+ 
++#include <type_traits>
++
+ #include "../types.h"
+ #include "nnue_common.h"
+ 
+ namespace Stockfish::Eval::NNUE::SIMD {
+ 
++// An empty asm statement that might change the value: the compiler has to have it in a register
++// here, and can't trace it back to where it came from. Without this, compilers undo what the code
++// does on purpose, like computing an address once or loading a vector once for two uses.
++template<typename T>
++sf_always_inline void opt_barrier([[maybe_unused]] T& value) {
++#if defined(__GNUC__)
++    if constexpr (std::is_pointer_v<T>)
++        asm("" : "+r"(value));
++    #if defined(USE_NEON)
++    else
++        asm("" : "+w"(value));
++    #elif defined(USE_SSE2) && !defined(__wasm__)
++    else
++        asm("" : "+v"(value));
++    #endif
++#endif
++}
++
+ #if defined(USE_AVX2)
+     #define USE_PAIR_ACTIVATIONS
+ #endif
+@@ -403,6 +423,21 @@ dotprod_m128_add_dpbusd_epi32(int32x4_t& acc, int8x16_t a, int8x16_t b) {
+ 
+     acc = vdotq_s32(acc, a, b);
+ }
++
++// Loads four bytes for a dot product with a single lane
++[[maybe_unused]] static int8x8_t dotprod_m128_load_lane_32(const u8* bytes) {
++
++    int8x8_t lane =
++      vreinterpret_s8_u32(vld1_lane_u32(reinterpret_cast<const u32*>(bytes), vdup_n_u32(0), 0));
++    // Clang would spread them over the vector, which most cores need another operation for
++    opt_barrier(lane);
++    return lane;
++}
++
++[[maybe_unused]] static void dotprod_m128_add_lane_epi32(int32x4_t& acc, int8x8_t a, int8x16_t b) {
++
++    acc = vdotq_lane_s32(acc, b, a, 0);
++}
+ #endif
+ 
+ #if defined(USE_NEON)
