@@ -1,5 +1,5 @@
-rows_never 2753196 all
-order_never 2753196 all
-rows_squares 2753196 all
-order_squares 2753196 all
-rows_once 2753196 all
+pd1 2753196 all
+pd2 2753196 all
+pd4 2753196 all
+pdg 2753196 all
+keys 2753196 all

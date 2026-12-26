@@ -1,0 +1,90 @@
+diff --git a/src/position.cpp b/src/position.cpp
+index ea0bd4f5b..bb78f512a 100644
+--- a/src/position.cpp
++++ b/src/position.cpp
+@@ -900,7 +900,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+     // ones which are going to be recalculated from scratch anyway
+     std::memcpy(st, previousSt, offsetof(StateInfo, key));
+ 
+-    Key k = previousSt->key ^ Zobrist::side;
++    // These two are kept in registers: a store that depends on the kind of piece would need a branch
++    Key k        = previousSt->key ^ Zobrist::side;
++    Key minorKey = previousSt->minorPieceKey;
+ 
+     // Increment ply counters. In particular, rule50 will be reset to zero later on
+     // in case of a capture or a pawn move.
+@@ -973,7 +975,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+             st->nonPawnKey[them] ^= Zobrist::psq[captured][capsq];
+ 
+             if (type_of(captured) <= BISHOP)
+-                st->minorPieceKey ^= Zobrist::psq[captured][capsq];
++                minorKey ^= Zobrist::psq[captured][capsq];
+         }
+ 
+         dp.remove_pc = captured;
+@@ -1053,7 +1055,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+             st->nonPawnKey[us] ^= Zobrist::psq[promotion][to];
+ 
+             if (pt <= BISHOP)
+-                st->minorPieceKey ^= Zobrist::psq[promotion][to];
++                minorKey ^= Zobrist::psq[promotion][to];
+ 
+             // Update material
+             st->nonPawnMaterial[us] += PieceValue[promotion];
+@@ -1072,11 +1074,12 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+         st->nonPawnKey[us] ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
+ 
+         if (type_of(pc) <= BISHOP)
+-            st->minorPieceKey ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
++            minorKey ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
+     }
+ 
+-    // Update the key with the final value
+-    st->key = k;
++    // Update the keys with the final values
++    st->key           = k;
++    st->minorPieceKey = minorKey;
+ 
+     // Switch side before prefetching to get correct history entries
+     sideToMove = ~sideToMove;
+@@ -1506,10 +1509,8 @@ Key Position::prefetch_key(Move m) const {
+ 
+     k ^= Zobrist::psq[captured][to] ^ Zobrist::psq[pc][to] ^ Zobrist::psq[pc][from];
+ 
+-    if (captured || type_of(pc) == PAWN)
+-        return k;
+-
+-    return adjust_key50<true>(k);
++    // Captures and pawn moves reset the counter. A branch on that would be hard to predict.
++    return adjust_key50<true>(k, st->rule50 * !(bool(captured) | (type_of(pc) == PAWN)));
+ }
+ 
+ // Helper used to do/undo a castling move. This is a bit
+diff --git a/src/position.h b/src/position.h
+index 3394b58f0..befd27cb9 100644
+--- a/src/position.h
++++ b/src/position.h
+@@ -199,7 +199,7 @@ class Position {
+                      DirtyThreats* const dts = nullptr,
+                      DirtyPiece* const   dp  = nullptr);
+     template<bool AfterMove = false>
+-    Key adjust_key50(Key k) const;
++    static Key adjust_key50(Key k, int rule50);
+ 
+     // Data members
+     std::array<Piece, SQUARE_NB>        board;
+@@ -310,11 +310,11 @@ inline Bitboard Position::pinners(Color c) const { return st->pinners[c]; }
+ 
+ inline Bitboard Position::check_squares(PieceType pt) const { return st->checkSquares[pt]; }
+ 
+-inline Key Position::key() const { return adjust_key50(st->key); }
++inline Key Position::key() const { return adjust_key50(st->key, st->rule50); }
+ 
+ template<bool AfterMove>
+-inline Key Position::adjust_key50(Key k) const {
+-    return st->rule50 < 14 - AfterMove ? k : k ^ make_key((st->rule50 - (14 - AfterMove)) / 8) << 1;
++inline Key Position::adjust_key50(Key k, int rule50) {
++    return rule50 < 14 - AfterMove ? k : k ^ make_key((rule50 - (14 - AfterMove)) / 8) << 1;
+ }
+ 
+ inline Key Position::pawn_key() const { return st->pawnKey ^ sideToMove; }
