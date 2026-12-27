@@ -468,7 +468,7 @@ inline Piece Position::captured_piece() const { return st->capturedPiece; }
 
 // Tests whether a legal move gives a check. Nearly all moves are normal ones that do not
 // open a line, these are looked up here.
-inline bool Position::gives_check(Move m) const {
+sf_always_inline bool Position::gives_check(Move m) const {
     assert(m.is_ok());
     assert(color_of(moved_piece(m)) == sideToMove);
 
