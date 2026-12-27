@@ -34,13 +34,13 @@ namespace Eval {
 // for the build process (profile-build and fishtest) to work. Do not change the
 // name of the macro or the location where this macro is defined, as it is used
 // in the Makefile/Fishtest.
-#define EvalFileDefaultName "nn-36f9fbc7c134.nnue"
+#define EvalFileDefaultName "nn-8953330d0269.nnue"
 
 // The nets that several threads evaluate with for a part of the time. They were trained apart
 // from the first one and from each other, so their mistakes are different ones.
-#define EvalFileDefaultName2 "nn-c4ea7c94357a.nnue"
-#define EvalFileDefaultName3 "nn-f40090073e75.nnue"
-#define EvalFileDefaultName4 "nn-891665d6141b.nnue"
+#define EvalFileDefaultName2 "nn-a143a138ca84.nnue"
+#define EvalFileDefaultName3 "nn-da2b7f996ebe.nnue"
+#define EvalFileDefaultName4 "nn-1e5ed82a2920.nnue"
 
 constexpr int NetCount = 4;
 
