@@ -865,13 +865,16 @@ void Search::Worker::do_move(
     if (capture)
         ss.captureEntry = &capture_entry(captureHistory, pos, move, pos.threats_by(ALL_PIECES));
 
+    // A quiet move to an attacked square offers a piece: its answers are like those to a capture
+    const bool offers = capture || (pos.threats_by(ALL_PIECES) & to);
+
     ++nodes;
 
     Dirties& dirties = accumulatorStack.push(pos);
     pos.do_move(move, givesCheck, dirties, moveHistories, &sharedHistory);
 
     ss.currentMove                   = move;
-    ss.continuationHistory           = &(*continuationHistory)[ss.inCheck][capture][pc][to];
+    ss.continuationHistory           = &(*continuationHistory)[ss.inCheck][offers][pc][to];
     ss.continuationCorrectionHistory = &continuationCorrectionHistory[pc][to];
 }
 
