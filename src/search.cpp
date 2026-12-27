@@ -1902,9 +1902,14 @@ moves_loop:  // When in check, search starts here
         int bonusScale = -235;
         bonusScale -= divide<109>((ss - 1)->statScore);
         bonusScale += std::min(59 * depth, 431);
-        bonusScale += 200 * ((ss - 1)->moveCount > 8);
-        bonusScale += 152 * (!ss->inCheck && bestValue <= ss->staticEval - 111);
-        bonusScale += 153 * (!(ss - 1)->inCheck && bestValue <= -(ss - 1)->staticEval - 64);
+
+        // The move came late, the value fell well below the static value here, and below the one of
+        // the node before: a bonus for each combination of the three
+        static constexpr int Conditions[] = {0, 229, 125, 358, 173, 430, 268, 529};
+        bonusScale +=
+          Conditions[((ss - 1)->moveCount > 8)
+                     + 2 * (!ss->inCheck && bestValue <= ss->staticEval - 111)
+                     + 4 * (!(ss - 1)->inCheck && bestValue <= -(ss - 1)->staticEval - 64)];
 
         bonusScale = std::max(bonusScale, 0);
 
@@ -2414,6 +2419,10 @@ void update_continuation_histories(
     // Multipliers for positive history consistency
     static constexpr int CMHCMultipliers[] = {95, 98, 113, 108, 123, 119};
     int                  positiveCount     = 0;
+
+    // The product of bonus, weight and multiplier has to fit into an int
+    constexpr int MaxBonus = std::numeric_limits<int>::max() / (conthist_bonuses[0].weight * 132);
+    bonus                  = std::clamp(bonus, -MaxBonus, MaxBonus);
 
 #ifdef USE_AVX2
     PieceToHistory* const t1 = (ss - 1)->continuationHistory;
