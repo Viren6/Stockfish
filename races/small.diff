@@ -994,6 +994,19 @@ index 27b156bb6..0f8287da0 100644
  #endif
  
  #if defined(__clang__)
+diff --git a/src/movegen.cpp b/src/movegen.cpp
+index 6e92c5344..d8b213f21 100644
+--- a/src/movegen.cpp
++++ b/src/movegen.cpp
+@@ -236,6 +236,8 @@ Move* generate(const Position& pos, Move* moveList) {
+     static_assert(Type != ALL, "Unsupported type in generate()");
+     assert((Type == EVASIONS) == bool(pos.checkers()));
+ 
++    pos.ensure_check_info();
++
+     const Color  us  = pos.side_to_move();
+     const Square ksq = pos.square<KING>(us);
+     Bitboard     target;
 diff --git a/src/nnue/features/full_threats.cpp b/src/nnue/features/full_threats.cpp
 index 1b672a549..254b96e57 100644
 --- a/src/nnue/features/full_threats.cpp
@@ -1450,156 +1463,8 @@ index 007a197e3..44a4c5537 100644
  };
  
  }  // namespace Stockfish::Eval::NNUE::Features
-diff --git a/src/nnue/layers/affine_transform_sparse_input.h b/src/nnue/layers/affine_transform_sparse_input.h
-index 509724497..df67ce3db 100644
---- a/src/nnue/layers/affine_transform_sparse_input.h
-+++ b/src/nnue/layers/affine_transform_sparse_input.h
-@@ -113,11 +113,84 @@ class AffineTransformSparseInput {
-         return h;
-     }
- 
-+#if defined(USE_SUMS_OF_FOUR)
-+    // Without a dot product instruction, maddubs makes 16-bit sums of two products, and madd has to
-+    // multiply them by one to widen them to 32 bits, which costs as much as the products. So the
-+    // sums of four chunks are added up in 16 bits first and widened together.
-+    //
-+    // A 16-bit lane then holds eight products of an unsigned input and a weight of -128 to 127. If
-+    // these eight inputs add up to 255 at most, the products can't add up to more than 255 * 128,
-+    // which fits, whatever the weights are. So no network has to be checked when it is loaded, but
-+    // the inputs are: with larger sums this returns false, and the layer is done chunk by chunk.
-+    sf_always_inline bool propagate_by_fours(const InputType*       input,
-+                                             OutputType*            output,
-+                                             const NNZInfo<InDims>& nnzInfo) const {
-+        constexpr IndexType NumRegs = OutputDimensions / 8;
-+
-+        const __m256i ones      = _mm256_set1_epi16(1);
-+        const __m256i swapBytes = _mm256_set1_epi32(0x02030001);
-+
-+        const i8* weights_cp = weights;
-+        // GCC would add the offset of the weights in the layer to every index
-+        SIMD::opt_barrier(weights_cp);
-+
-+        __m256i acc[NumRegs];
-+        UNROLLED_FOR (IndexType k = 0; k < NumRegs; ++k)
-+            acc[k] = reinterpret_cast<const __m256i*>(biases)[k];
-+
-+        __m256i         tooLarge = _mm256_setzero_si256();
-+        const u8* const end      = nnzInfo.nnz + nnzInfo.count;
-+        for (const u8* group = nnzInfo.nnz; group < end; group += 4)
-+        {
-+            __m256i        in[4];
-+            const __m256i* col[4];
-+            UNROLLED_FOR (IndexType j = 0; j < 4; ++j)
-+            {
-+                const usize i = group[j];
-+                in[j]         = _mm256_set1_epi32(load_as<i32>(input + i * ChunkSize));
-+                // First the input, so that the index can become the address of the weights in place
-+                SIMD::opt_barrier(in[j]);
-+                col[j] =
-+                  reinterpret_cast<const __m256i*>(&weights_cp[i * OutputDimensions * ChunkSize]);
-+            }
-+            // One register for each address. An index in every load costs Intel CPUs a micro-op.
-+            UNROLLED_FOR (IndexType j = 0; j < 4; ++j)
-+                SIMD::opt_barrier(col[j]);
-+
-+            // Each byte becomes the sum of four inputs, or 255 if that is less, and the average with
-+            // the other byte of its lane is 128 or more if all eight inputs add up to 255 or more.
-+            // All 32-bit parts are equal, as each chunk is repeated in its register.
-+            const __m256i sums =
-+              _mm256_adds_epu8(_mm256_adds_epu8(in[0], in[1]), _mm256_adds_epu8(in[2], in[3]));
-+            const __m256i averages = _mm256_avg_epu8(sums, _mm256_shuffle_epi8(sums, swapBytes));
-+            tooLarge               = _mm256_or_si256(tooLarge, averages);
-+
-+            UNROLLED_FOR (IndexType k = 0; k < NumRegs; ++k)
-+            {
-+                __m256i products = _mm256_maddubs_epi16(in[0], col[0][k]);
-+                UNROLLED_FOR (IndexType j = 1; j < 4; ++j)
-+                    products = _mm256_add_epi16(products, _mm256_maddubs_epi16(in[j], col[j][k]));
-+                acc[k] = _mm256_add_epi32(acc[k], _mm256_madd_epi16(products, ones));
-+            }
-+        }
-+
-+        UNROLLED_FOR (IndexType k = 0; k < NumRegs; ++k)
-+            reinterpret_cast<__m256i*>(output)[k] = acc[k];
-+
-+        return !_mm256_movemask_epi8(tooLarge);  // the highest bit of every byte
-+    }
-+#endif
-+
-     // Forward propagation
-     void propagate(const InputType*                        input,
-                    OutputType*                             output,
-                    [[maybe_unused]] const NNZInfo<InDims>& nnzInfo) const {
- 
-+#if defined(USE_SUMS_OF_FOUR)
-+        if (propagate_by_fours(input, output, nnzInfo))
-+            return;
-+#endif
-+
- #if (defined(USE_SSSE3) || defined(USE_LSX) || defined(USE_LASX) || (USE_NEON >= 8))
-     #if defined(USE_AVX512)
-         using invec_t  = __m512i;
-@@ -199,7 +272,7 @@ class AffineTransformSparseInput {
-         // convince GCC to not do weird pointer arithmetic in the following loops
-         const i8* weights_cp = weights;
- 
--    #if defined(USE_AVX512)
-+    #if defined(USE_AVX512) || defined(USE_SUMS_OF_FOUR)
-         const auto* start = nnzInfo.nnz;
-         const auto* end   = nnzInfo.nnz + nnzInfo.count;
- 
-@@ -262,11 +335,7 @@ class AffineTransformSparseInput {
-             #endif
-         #endif
- 
--        // GCC also folds the AVX2 block offsets into the per-bit index,
--        // costing two extra adds for every nonzero input chunk.
--        #if defined(FIX_GCC15_MISOPTIMIZATION) \
--          || (defined(USE_AVX2) && !defined(USE_AVXVNNI) && defined(__GNUC__) \
--              && !defined(__clang__))
-+        #ifdef FIX_GCC15_MISOPTIMIZATION
-             asm("" : "+r"(base_addr), "+r"(weights_base));  // opt barrier
-         #endif
- 
-diff --git a/src/nnue/network.cpp b/src/nnue/network.cpp
-index eb339a2ad..694bc22f7 100644
---- a/src/nnue/network.cpp
-+++ b/src/nnue/network.cpp
-@@ -21,6 +21,7 @@
- #include <cstdlib>
- #include <fstream>
- #include <iostream>
-+#include <new>
- #include <optional>
- #include <string>
- #include <vector>
-@@ -34,6 +35,7 @@
- #include "../misc.h"
- #include "../position.h"
- #include "../types.h"
-+#include "nnue_accumulator.h"
- #include "nnue_architecture.h"
- #include "nnue_common.h"
- #include "nnue_misc.h"
-@@ -141,13 +143,10 @@ Value Network::evaluate(const Position&    pos,
-                         AccumulatorStack&  accumulatorStack,
-                         AccumulatorCaches& cache) const {
- 
--    constexpr u64 alignment = CacheLineSize;
--
--    alignas(alignment) TransformedFeatureType transformedFeatures[FeatureTransformer::BufferSize];
-+    auto& [transformedFeatures, nnzInfo] = accumulatorStack.transformed;
- 
--    ASSERT_ALIGNED(transformedFeatures, alignment);
--
--    NNZInfo<L1> nnzInfo;
-+    static_assert(sizeof(transformedFeatures) == FeatureTransformer::BufferSize);
-+    new (&nnzInfo) NNZInfo<L1>;  // resets the count, the lists are written anew anyway
- 
-     const int bucket = layer_stack(pos);
- 
 diff --git a/src/nnue/nnue_accumulator.cpp b/src/nnue/nnue_accumulator.cpp
-index 36208a313..3bb4ecab8 100644
+index 36208a313..9d29a56ff 100644
 --- a/src/nnue/nnue_accumulator.cpp
 +++ b/src/nnue/nnue_accumulator.cpp
 @@ -22,7 +22,6 @@
@@ -1610,7 +1475,114 @@ index 36208a313..3bb4ecab8 100644
  
  #include "../bitboard.h"
  #include "../misc.h"
-@@ -257,18 +256,6 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
+@@ -71,14 +70,17 @@ void AccumulatorStack::reset() noexcept {
+     accumulators[0].dirtyPiece = {};
+     new (&accumulators[0].dirtyThreats) DirtyThreats;
+     new (&accumulators[0].dirtyPawnPairs) DirtyPawnPairs;
+-    accumulators[0].computed.fill(false);
+-    size = 1;
++    accumulators[0].key = 1;  // no move leads to the root, the key only has to differ from zero
++    size                = 1;
++
++    // Also the accumulations of an earlier search, as the network may have changed
++    for (auto& st : accumulators)
++        st.computedKey.fill(0);
+ }
+ 
+ Dirties& AccumulatorStack::push(const Position& pos) noexcept {
+     assert(size < MaxSize);
+-    auto& st = accumulators[size];
+-    st.computed.fill(false);
++    auto& st       = accumulators[size];
+     st.blockBefore = PSQFeatureSet::block_state(pos);
+     new (&st.dirtyThreats) DirtyThreats;
+     new (&st.dirtyPawnPairs) DirtyPawnPairs;
+@@ -98,7 +100,7 @@ void AccumulatorStack::evaluate(const Position&           pos,
+     const usize last_white = find_last_usable_accumulator(WHITE, pos);
+     const usize last_black = find_last_usable_accumulator(BLACK, pos);
+ 
+-    if (accumulators[last_white].computed[WHITE] && accumulators[last_black].computed[BLACK])
++    if (accumulators[last_white].computed(WHITE) && accumulators[last_black].computed(BLACK))
+         forward_update_incremental_both(pos, featureTransformer, last_white, last_black);
+     else
+     {
+@@ -113,7 +115,7 @@ void AccumulatorStack::evaluate_side(Color                     perspective,
+                                      AccumulatorCaches&        cache,
+                                      usize                     last_usable_accum) noexcept {
+ 
+-    if (accumulators[last_usable_accum].computed[perspective]
++    if (accumulators[last_usable_accum].computed(perspective)
+         || try_hybrid_update(perspective, pos, featureTransformer, cache, last_usable_accum))
+         forward_update_incremental(perspective, pos, featureTransformer, last_usable_accum);
+ 
+@@ -139,7 +141,7 @@ usize AccumulatorStack::find_last_usable_accumulator(Color perspective,
+     // All traversed states must use the same block.
+     for (usize curr_idx = idx; curr_idx > 0; curr_idx--)
+     {
+-        if (accumulators[curr_idx].computed[perspective])
++        if (accumulators[curr_idx].computed(perspective))
+             return curr_idx;
+ 
+         const auto& dirtyPiece = accumulators[curr_idx].dirtyPiece;
+@@ -163,7 +165,7 @@ void AccumulatorStack::forward_update_incremental(Color                     pers
+                                PSQFeatureSet::block(pos, perspective), featureTransformer, begin,
+                                size);
+ 
+-    assert(latest().computed[perspective]);
++    assert(latest().computed(perspective));
+ }
+ 
+ void AccumulatorStack::forward_update_incremental(Color                     perspective,
+@@ -175,7 +177,7 @@ void AccumulatorStack::forward_update_incremental(Color                     pers
+ 
+     assert(begin < accumulators.size());
+     assert(end <= size);
+-    assert(accumulators[begin].computed[perspective]);
++    assert(accumulators[begin].computed(perspective));
+ 
+     for (usize next = begin + 1; next < end; next++)
+         update_accumulator_incremental<true>(perspective, featureTransformer, ksq, psqBlock,
+@@ -189,7 +191,7 @@ void AccumulatorStack::backward_update_incremental(Color                     per
+ 
+     assert(end < accumulators.size());
+     assert(end < size);
+-    assert(latest().computed[perspective]);
++    assert(latest().computed(perspective));
+ 
+     const Square ksq      = pos.square<KING>(perspective);
+     const int    psqBlock = PSQFeatureSet::block(pos, perspective);
+@@ -198,7 +200,7 @@ void AccumulatorStack::backward_update_incremental(Color                     per
+         update_accumulator_incremental<false>(perspective, featureTransformer, ksq, psqBlock,
+                                               accumulators[next], accumulators[next + 1]);
+ 
+-    assert(accumulators[end].computed[perspective]);
++    assert(accumulators[end].computed(perspective));
+ }
+ 
+ void AccumulatorStack::forward_update_incremental_both(const Position&           pos,
+@@ -208,8 +210,8 @@ void AccumulatorStack::forward_update_incremental_both(const Position&
+ 
+     assert(white_begin < size);
+     assert(black_begin < size);
+-    assert(accumulators[white_begin].computed[WHITE]);
+-    assert(accumulators[black_begin].computed[BLACK]);
++    assert(accumulators[white_begin].computed(WHITE));
++    assert(accumulators[black_begin].computed(BLACK));
+ 
+     const Square white_ksq    = pos.square<KING>(WHITE);
+     const Square black_ksq    = pos.square<KING>(BLACK);
+@@ -229,8 +231,8 @@ void AccumulatorStack::forward_update_incremental_both(const Position&
+         update_accumulator_incremental_both(featureTransformer, white_ksq, black_ksq, whiteBlock,
+                                             blackBlock, accumulators[next], accumulators[next - 1]);
+ 
+-    assert(latest().computed[WHITE]);
+-    assert(latest().computed[BLACK]);
++    assert(latest().computed(WHITE));
++    assert(latest().computed(BLACK));
+ }
+ 
+ namespace {
+@@ -257,18 +259,6 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
  
  sf_always_inline void increment_index(IndexType& j) { j += __riscv_vsetvl_e16m8(Dimensions - j); }
  
@@ -1629,7 +1601,7 @@ index 36208a313..3bb4ecab8 100644
  template<int sign>
  sf_always_inline Tile apply_feature_single(IndexType j, Tile acc, const i8* data) {
      static_assert(sign == +1 || sign == -1);
-@@ -341,38 +328,12 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
+@@ -341,38 +331,12 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
  
  sf_always_inline void increment_index(IndexType& j) { j += Tiling::TileHeight; }
  
@@ -1670,7 +1642,7 @@ index 36208a313..3bb4ecab8 100644
      UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
      {
          if constexpr (sign == +1)
-@@ -386,7 +347,7 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
+@@ -386,7 +350,7 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
              acc[k + 1] = vsubw_high_s8(acc[k + 1], column[k / 2]);
          }
      }
@@ -1679,7 +1651,7 @@ index 36208a313..3bb4ecab8 100644
      UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
      {
          if constexpr (sign == +1)
-@@ -402,23 +363,16 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
+@@ -402,23 +366,16 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
              acc[k + 1]           = vec_sub_16(acc[k + 1], __lsx_vexth_h_b(weight));
          }
      }
@@ -1708,7 +1680,7 @@ index 36208a313..3bb4ecab8 100644
          if constexpr (sign == +1)
          {
              acc[k]     = vec_add_16(acc[k], lo);
-@@ -430,65 +384,13 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
+@@ -430,65 +387,13 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
              acc[k + 1] = vec_sub_16(acc[k + 1], hi);
          }
      }
@@ -1775,7 +1747,7 @@ index 36208a313..3bb4ecab8 100644
      return acc;
  }
  
-@@ -496,196 +398,132 @@ sf_always_inline Tile apply_feature_diff(Tile acc, const i8* add, const i8* sub)
+@@ -496,196 +401,132 @@ sf_always_inline Tile apply_feature_diff(Tile acc, const i8* add, const i8* sub)
  
  #endif
  
@@ -2013,19 +1985,19 @@ index 36208a313..3bb4ecab8 100644
      for (IndexType j = 0; j < Dimensions; increment_index(j))
      {
 -        Tile acc = load_tile(j, fromAcc.data());
-+        Tile acc = load_tile(j, from);
- 
+-
 -        acc = apply_combined_features(j, acc, removedWeights, thrRemoved, addedWeights, thrAdded,
 -                                      featureTransformer, psqWeights);
++        Tile acc = load_tile(j, from);
+ 
+-        store_tile(j, toAcc.data(), acc);
+-    }
+-}
 +        for (int i = 0; i < removed; ++i)
 +            acc = apply_feature_single<-1>(j, acc, rows[i] + j);
 +        for (int i = removed; i < count; ++i)
 +            acc = apply_feature_single<+1>(j, acc, rows[i] + j);
  
--        store_tile(j, toAcc.data(), acc);
--    }
--}
--
 -void apply_combined(Color                              perspective,
 -                    const FeatureTransformer&          featureTransformer,
 -                    const AccumulatorState&            from,
@@ -2075,9 +2047,14 @@ index 36208a313..3bb4ecab8 100644
  }
  
  template<bool Forward>
-@@ -699,44 +537,20 @@ void update_accumulator_incremental(Color                     perspective,
-     assert(computed.computed[perspective]);
-     assert(!target_state.computed[perspective]);
+@@ -696,49 +537,25 @@ void update_accumulator_incremental(Color                     perspective,
+                                     AccumulatorState&         target_state,
+                                     const AccumulatorState&   computed) {
+ 
+-    assert(computed.computed[perspective]);
+-    assert(!target_state.computed[perspective]);
++    assert(computed.computed(perspective));
++    assert(!target_state.computed(perspective));
  
 -    // The size must be enough to contain the largest possible update.
 -    // That might depend on the feature set and generally relies on the
@@ -2085,16 +2062,16 @@ index 36208a313..3bb4ecab8 100644
 -    // updates with more added/removed features than MaxActiveDimensions.
 -    PSQFeatureSet::IndexList    psqRemoved, psqAdded;
 -    ThreatFeatureSet::IndexList thrRemoved, thrAdded;
--
++    const Dirties& dirties    = Forward ? target_state : computed;
++    const auto*    psqWeights = featureTransformer.psq_weights(psqBlock);
++    const auto*    thrWeights = featureTransformer.threatAndPpWeights.data();
+ 
 -    const auto& dirtyPiece     = Forward ? target_state.dirtyPiece : computed.dirtyPiece;
 -    const auto& dirtyThreats   = Forward ? target_state.dirtyThreats : computed.dirtyThreats;
 -    const auto& dirtyPawnPairs = Forward ? target_state.dirtyPawnPairs : computed.dirtyPawnPairs;
 -
 -    const auto* psqWeights = featureTransformer.psq_weights(psqBlock);
-+    const Dirties& dirties    = Forward ? target_state : computed;
-+    const auto*    psqWeights = featureTransformer.psq_weights(psqBlock);
-+    const auto*    thrWeights = featureTransformer.threatAndPpWeights.data();
- 
+-
 -    // Used solely for prefetching
 -    const auto* threatPpBase = &featureTransformer.threatAndPpWeights[0];
 -    IndexType   pfStride     = FeatureTransformer::OutputDimensions;
@@ -2130,12 +2107,20 @@ index 36208a313..3bb4ecab8 100644
 +    update_accumulator(computed.accumulation[perspective].data(),
 +                       target_state.accumulation[perspective].data(), lists);
  
-     target_state.computed[perspective] = true;
+-    target_state.computed[perspective] = true;
++    target_state.set_computed(perspective);
  }
-@@ -754,32 +568,22 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
-     assert(!target_state.computed[WHITE]);
-     assert(!target_state.computed[BLACK]);
  
+ void update_accumulator_incremental_both(const FeatureTransformer& featureTransformer,
+@@ -749,40 +566,30 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
+                                          AccumulatorState&         target_state,
+                                          const AccumulatorState&   computed) {
+ 
+-    assert(computed.computed[WHITE]);
+-    assert(computed.computed[BLACK]);
+-    assert(!target_state.computed[WHITE]);
+-    assert(!target_state.computed[BLACK]);
+-
 -    PSQFeatureSet::IndexList    psq_removed[COLOR_NB], psq_added[COLOR_NB];
 -    ThreatFeatureSet::IndexList thr_removed[COLOR_NB], thr_added[COLOR_NB];
 -
@@ -2162,6 +2147,14 @@ index 36208a313..3bb4ecab8 100644
 -                   psq_removed[WHITE], thr_added[WHITE], thr_removed[WHITE], white_psq_weights);
 -    apply_combined(BLACK, featureTransformer, computed, target_state, psq_added[BLACK],
 -                   psq_removed[BLACK], thr_added[BLACK], thr_removed[BLACK], black_psq_weights);
+-
+-    target_state.computed[WHITE] = true;
+-    target_state.computed[BLACK] = true;
++    assert(computed.computed(WHITE));
++    assert(computed.computed(BLACK));
++    assert(!target_state.computed(WHITE));
++    assert(!target_state.computed(BLACK));
++
 +    const auto* thrWeights = featureTransformer.threatAndPpWeights.data();
 +    RowLists    white, black;
 +
@@ -2178,10 +2171,13 @@ index 36208a313..3bb4ecab8 100644
 +                       white);
 +    update_accumulator(computed.accumulation[BLACK].data(), target_state.accumulation[BLACK].data(),
 +                       black);
++
++    target_state.set_computed(WHITE);
++    target_state.set_computed(BLACK);
+ }
  
-     target_state.computed[WHITE] = true;
-     target_state.computed[BLACK] = true;
-@@ -888,38 +692,53 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
+ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
+@@ -888,38 +695,53 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
  #endif
  }
  
@@ -2255,7 +2251,7 @@ index 36208a313..3bb4ecab8 100644
  }
  
  void undo_dirty_piece(const DirtyPiece&             dirtyPiece,
-@@ -955,37 +774,21 @@ void update_accumulator_refresh_cache(Color                     perspective,
+@@ -955,37 +777,21 @@ void update_accumulator_refresh_cache(Color                     perspective,
                                        AccumulatorState&         accumulator,
                                        AccumulatorCaches&        cache) {
  
@@ -2264,35 +2260,35 @@ index 36208a313..3bb4ecab8 100644
 -    auto&                    entry      = cache[psqBlock][ksq][perspective];
 -    const auto*              psqWeights = featureTransformer.psq_weights(psqBlock);
 -    PSQFeatureSet::IndexList removed, added;
-+    const int    psqBlock   = PSQFeatureSet::block(pos, perspective);
-+    const Square ksq        = pos.square<KING>(perspective);
-+    auto&        entry      = cache[psqBlock][ksq][perspective];
-+    const auto*  thrWeights = featureTransformer.threatAndPpWeights.data();
- 
+-
 -    append_changed_psq_indices(perspective, ksq, entry.pieces, entry.pieceBB, pos.piece_array(),
 -                               pos.pieces(), removed, added);
 -    prefetch_psq_rows(psqWeights, removed, added);
-+    update_cache_entry(entry, perspective, ksq, pos.piece_array(), pos.pieces(),
-+                       featureTransformer.psq_weights(psqBlock));
- 
+-
 -    entry.pieceBB = pos.pieces();
 -    entry.pieces  = pos.piece_array();
 -
 -    ThreatFeatureSet::IndexList active;
 -    ThreatFeatureSet::append_active_indices(perspective, pos, active);
 -    PairFeatureSet::append_active_indices(perspective, pos, active);
++    const int    psqBlock   = PSQFeatureSet::block(pos, perspective);
++    const Square ksq        = pos.square<KING>(perspective);
++    auto&        entry      = cache[psqBlock][ksq][perspective];
++    const auto*  thrWeights = featureTransformer.threatAndPpWeights.data();
+ 
+-    accumulator.computed[perspective] = true;
++    update_cache_entry(entry, perspective, ksq, pos.piece_array(), pos.pieces(),
++                       featureTransformer.psq_weights(psqBlock));
+ 
+-    for (IndexType j = 0; j < Dimensions; increment_index(j))
+-    {
+-        Tile acc = load_tile(j, entry.accumulation.data());
 +    RowLists lists;
 +    ThreatFeatureSet::list_active_rows(perspective, pos, thrWeights, lists);
 +    PairFeatureSet::list_active_rows(perspective, pos, thrWeights, lists);
 +    update_accumulator(entry.accumulation.data(), accumulator.accumulation[perspective].data(),
 +                       lists);
  
-     accumulator.computed[perspective] = true;
--
--    for (IndexType j = 0; j < Dimensions; increment_index(j))
--    {
--        Tile acc = load_tile(j, entry.accumulation.data());
--
 -        acc = apply_psq_features(j, acc, removed, added, featureTransformer, psqWeights);
 -
 -        store_tile(j, &entry.accumulation[0], acc);
@@ -2301,10 +2297,34 @@ index 36208a313..3bb4ecab8 100644
 -
 -        store_tile(j, accumulator.accumulation[perspective].data(), acc);
 -    }
++    accumulator.set_computed(perspective);
  }
  
  }
-@@ -1037,71 +840,29 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
+@@ -1014,11 +820,11 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
+     if (((int(oldKsq) ^ int(ksq)) & FILE_E) || (oldKsq == ksq && oldBlock == psqBlock))
+         return false;
+ 
+-    if (!accumulators[idx - 1].computed[perspective])
++    if (!accumulators[idx - 1].computed(perspective))
+     {
+         const usize begin = find_last_usable_accumulator(perspective, oldBlock, idx - 1);
+ 
+-        if (!accumulators[begin].computed[perspective])
++        if (!accumulators[begin].computed(perspective))
+             return false;
+ 
+         forward_update_incremental(perspective, oldKsq, oldBlock, featureTransformer, begin, idx);
+@@ -1030,80 +836,38 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
+     for (usize i = size - 1; i > idx; --i)
+         undo_dirty_piece(accumulators[i].dirtyPiece, pieces, pieceBB);
+ 
+-    assert(accumulators[idx - 1].computed[perspective]);
+-    assert(!target.computed[perspective]);
++    assert(accumulators[idx - 1].computed(perspective));
++    assert(!target.computed(perspective));
+ 
+     auto     previousPieces  = pieces;  // copies 64 bytes!
      Bitboard previousPieceBB = pieceBB;
      undo_dirty_piece(dirtyPiece, previousPieces, previousPieceBB);
  
@@ -2312,18 +2332,28 @@ index 36208a313..3bb4ecab8 100644
 -    auto&       newEntry      = cache[psqBlock][ksq][perspective];
 -    const auto* oldPsqWeights = featureTransformer.psq_weights(oldBlock);
 -    const auto* psqWeights    = featureTransformer.psq_weights(psqBlock);
--
++    auto& oldEntry = cache[oldBlock][oldKsq][perspective];
++    auto& newEntry = cache[psqBlock][ksq][perspective];
+ 
 -    // "Remove" means we need to remove them from the cache entry,
 -    // "Add" means add them to the entry to get the accumulator we want
 -    PSQFeatureSet::IndexList oldRemove, oldAdd, newRemove, newAdd;
--
++    update_cache_entry(oldEntry, perspective, oldKsq, previousPieces, previousPieceBB,
++                       featureTransformer.psq_weights(oldBlock));
++    update_cache_entry(newEntry, perspective, ksq, pieces, pieceBB,
++                       featureTransformer.psq_weights(psqBlock));
+ 
 -    append_changed_psq_indices(perspective, oldKsq, oldEntry.pieces, oldEntry.pieceBB,
 -                               previousPieces, previousPieceBB, oldRemove, oldAdd);
 -    append_changed_psq_indices(perspective, ksq, newEntry.pieces, newEntry.pieceBB, pieces, pieceBB,
 -                               newRemove, newAdd);
 -    prefetch_psq_rows(oldPsqWeights, oldRemove, oldAdd);
 -    prefetch_psq_rows(psqWeights, newRemove, newAdd);
--
++    // Changing the threats and pp features of the old accumulator gives all the threats and pp
++    // weights that we need
++    const auto* thrWeights = featureTransformer.threatAndPpWeights.data();
++    auto&       toAcc      = target.accumulation[perspective];
+ 
 -    if (oldRemove.size() + oldAdd.size() > 0)
 -    {
 -        for (IndexType j = 0; j < Dimensions; increment_index(j))
@@ -2370,61 +2400,59 @@ index 36208a313..3bb4ecab8 100644
 -
 -        store_tile(j, toAcc.data(), acc);
 -    }
--
--    newEntry.pieces  = pieces;
--    newEntry.pieceBB = pieceBB;
-+    auto& oldEntry = cache[oldBlock][oldKsq][perspective];
-+    auto& newEntry = cache[psqBlock][ksq][perspective];
-+
-+    update_cache_entry(oldEntry, perspective, oldKsq, previousPieces, previousPieceBB,
-+                       featureTransformer.psq_weights(oldBlock));
-+    update_cache_entry(newEntry, perspective, ksq, pieces, pieceBB,
-+                       featureTransformer.psq_weights(psqBlock));
-+
-+    // Changing the threats and pp features of the old accumulator gives all the threats and pp
-+    // weights that we need
-+    const auto* thrWeights = featureTransformer.threatAndPpWeights.data();
-+    auto&       toAcc      = target.accumulation[perspective];
-+
 +    RowLists lists;
 +    ThreatFeatureSet::list_changed_rows(perspective, ksq, target.dirtyThreats, thrWeights, lists,
 +                                        false);
 +    PairFeatureSet::list_changed_rows(perspective, ksq, target.dirtyPawnPairs, thrWeights, lists,
 +                                      false);
 +    update_accumulator(accumulators[idx - 1].accumulation[perspective].data(), toAcc.data(), lists);
-+
+ 
+-    newEntry.pieces  = pieces;
+-    newEntry.pieceBB = pieceBB;
 +    // But it has a whole bunch of psq weights for the wrong king bucket or block, which we need to
 +    // replace, with the help of the cached psq accumulations of both
 +    exchange_psq(toAcc.data(), oldEntry.accumulation.data(), newEntry.accumulation.data());
  
-     target.computed[perspective] = true;
+-    target.computed[perspective] = true;
++    target.set_computed(perspective);
  
+     return true;
+ }
 diff --git a/src/nnue/nnue_accumulator.h b/src/nnue/nnue_accumulator.h
-index b255cb40b..7f5531cf5 100644
+index b255cb40b..f927da135 100644
 --- a/src/nnue/nnue_accumulator.h
 +++ b/src/nnue/nnue_accumulator.h
-@@ -29,6 +29,7 @@
- #include "../misc.h"
- #include "nnue_architecture.h"
- #include "nnue_common.h"
-+#include "nnz_helper.h"
+@@ -42,7 +42,6 @@ class FeatureTransformer;
+ // combined HalfKA + Threats
+ struct alignas(CacheLineSize) Accumulator {
+     std::array<std::array<i16, L1>, COLOR_NB> accumulation;
+-    std::array<bool, COLOR_NB>                computed = {};
+ };
  
- namespace Stockfish {
- class Position;
-@@ -107,6 +108,13 @@ class AccumulatorStack {
-                   // Silence spurious warning on GCC 10
-                   [[maybe_unused]] AccumulatorCaches& cache) noexcept;
  
-+    // The output of the feature transformer, only for the evaluation in progress. On the call stack
-+    // it would lie in other cache lines at every depth of the search.
-+    struct {
-+        alignas(CacheLineSize) TransformedFeatureType features[L1];
-+        NNZInfo<L1> nnzInfo;
-+    } transformed;
+@@ -90,12 +89,22 @@ struct AccumulatorCaches {
+ 
+ struct AccumulatorState: public Accumulator, Dirties {
+     PSQFeatureSet::BlockState blockBefore;
 +
-    private:
-     [[nodiscard]] AccumulatorState& mut_latest() noexcept;
++    // The position that the accumulation of each side was last computed for. It may be the current
++    // one without an update: when a move is searched again with more depth or an open window, it is
++    // often still the last one that was tried at this ply.
++    std::array<Key, COLOR_NB> computedKey;
++
++    bool computed(Color perspective) const { return computedKey[perspective] == key; }
++    void set_computed(Color perspective) { computedKey[perspective] = key; }
+ };
  
+ class AccumulatorStack {
+    public:
+     static constexpr usize MaxSize = MAX_PLY + 1;
+ 
++    AccumulatorStack() noexcept { reset(); }
++
+     [[nodiscard]] const AccumulatorState& latest() const noexcept;
+ 
+     void     reset() noexcept;
 diff --git a/src/nnue/nnue_common.h b/src/nnue/nnue_common.h
 index 88115b03f..74ed9bb5b 100644
 --- a/src/nnue/nnue_common.h
@@ -2525,133 +2553,11 @@ index b8c064745..dab4e4cd5 100644
  #endif
      }
  
-diff --git a/src/nnue/nnz_helper.h b/src/nnue/nnz_helper.h
-index bb5d309d9..2f3e654db 100644
---- a/src/nnue/nnz_helper.h
-+++ b/src/nnue/nnz_helper.h
-@@ -19,11 +19,20 @@
- #ifndef NNZ_HELPER_H_INCLUDED
- #define NNZ_HELPER_H_INCLUDED
- 
-+#include <array>
-+#include <cstring>
- #include <utility>
- 
-+#include "../bitboard.h"
- #include "nnue_common.h"
- #include "simd.h"
- 
-+// Without dot product instructions the sparse layer takes four chunks at a time and needs a list
-+// of them. See AffineTransformSparseInput::propagate_by_fours().
-+#if defined(USE_AVX2) && !defined(USE_AVX512) && !defined(USE_VNNI)
-+    #define USE_SUMS_OF_FOUR
-+#endif
-+
- namespace Stockfish::Eval::NNUE {
- 
- template<usize Dimensions>
-@@ -107,6 +116,69 @@ struct NNZInfo {
- #elif defined(USE_RVV)
-     usize count = 0;
-     u16   nnz[Dimensions];  // indices of non-zero chunks
-+#elif defined(USE_SUMS_OF_FOUR)
-+    static_assert(Dimensions / 4 <= 256);
-+
-+    // Indices of non-zero chunks in ascending order. Eight are written at a time, whatever their
-+    // number is.
-+    u8       nnz[Dimensions / 4 + 8];
-+    unsigned count = 0;
-+
-+    // The positions of the bits of a byte, from the lowest one on
-+    alignas(64) static constexpr auto BitPositions = []() {
-+        std::array<u64, 256> positions{};
-+        for (usize bits = 0; bits < 256; ++bits)
-+            for (usize bit = 0, n = 0; bit < 8; ++bit)
-+                if (bits >> bit & 1)
-+                    positions[bits] |= u64(bit) << (8 * n++);
-+        return positions;
-+    }();
-+
-+    struct NNZCursor {
-+        static constexpr u64 AllBytes = 0x0101010101010101ULL;
-+
-+        NNZInfo& info;
-+        u8*      out;
-+        u64      base;  // index of the first chunk of the next vector, in every byte
-+
-+        NNZCursor(NNZInfo& info_, bool perspective) :
-+            info(info_),
-+            out(info.nnz + info.count),
-+            base(perspective * Dimensions / 8 * AllBytes) {}
-+
-+        void record2(SIMD::vec_t neurons1, SIMD::vec_t neurons2) {
-+            record(neurons1);
-+            record(neurons2);
-+        }
-+
-+        sf_always_inline void record(SIMD::vec_t neurons) {
-+            const unsigned bits    = vec_nnz(neurons);
-+            const u64      indices = BitPositions[bits] + base;
-+
-+            std::memcpy(out, &indices, sizeof(indices));
-+            out += popcount(bits);
-+            base += 8 * AllBytes;
-+        }
-+
-+        ~NNZCursor() {
-+            info.count = unsigned(out - info.nnz);
-+
-+            // The list is read in groups of four. The first index that is missing in it, the one of
-+            // a chunk of zeros, fills up the last group. Behind the end of the list may be anything:
-+            // an index that stands there at its own place is not in the list either, so its chunk is
-+            // zero, too.
-+            for (usize i = 0; i < Dimensions / 4; i += 8)
-+                if (const u64 gaps =
-+                      load_as<u64>(info.nnz + i) ^ (0x0706050403020100ULL + i * AllBytes))
-+                {
-+                    const u64 indices = (i + lsb(gaps) / 8) * AllBytes;
-+                    std::memcpy(out, &indices, sizeof(indices));
-+                    break;
-+                }
-+        }
-+    };
-+
-+    NNZCursor make_cursor(bool perspective) { return {*this, perspective}; }
- #else
-     // Each 8-bit chunk
-     alignas(8) u8 bitset[(Dimensions + 31) / 32];
 diff --git a/src/nnue/simd.h b/src/nnue/simd.h
-index 16ed4be06..22bbb0684 100644
+index 16ed4be06..dde8d4f2b 100644
 --- a/src/nnue/simd.h
 +++ b/src/nnue/simd.h
-@@ -46,18 +46,34 @@
- 
- #endif
- 
-+#include <type_traits>
-+
- #include "../types.h"
- #include "nnue_common.h"
- 
- namespace Stockfish::Eval::NNUE::SIMD {
- 
-+// An empty asm statement that might change the value: the compiler has to have it in a register
-+// here, and can't trace it back to where it came from. Without this, compilers undo what the code
-+// does on purpose, like computing an address once or loading a vector once for two uses. Only for
-+// x86, on ARM the compilers do better without it.
-+template<typename T>
-+sf_always_inline void opt_barrier([[maybe_unused]] T& value) {
-+#if defined(__GNUC__) && defined(USE_SSE2) && !defined(__wasm__)
-+    if constexpr (std::is_pointer_v<T>)
-+        asm("" : "+r"(value));
-+    else
-+        asm("" : "+v"(value));
-+#endif
-+}
-+
- #if defined(USE_AVX2)
-     #define USE_PAIR_ACTIVATIONS
- #endif
+@@ -57,7 +57,7 @@ namespace Stockfish::Eval::NNUE::SIMD {
  
  // On x86 with SSSE3 or better, two int8 weight rows can be widened and summed
  // into int16 lanes with one unpack + one maddubs (against a vector of ones)
@@ -2660,7 +2566,7 @@ index 16ed4be06..22bbb0684 100644
  // nnue_accumulator.cpp and FeatureTransformer::permute_weights().
  // Not used on wasm: emscripten emulates maddubs with several instructions.
  #if defined(USE_SSSE3) && !defined(__wasm__)
-@@ -83,14 +99,12 @@ using vec_i8_t = __m256i;
+@@ -83,14 +83,12 @@ using vec_i8_t = __m256i;
      #define vec_max_16(a, b) _mm512_max_epi16(a, b)
      #define vec_min_16(a, b) _mm512_min_epi16(a, b)
      #define vec_slli_16(a, b) _mm512_slli_epi16(a, b)
@@ -2676,7 +2582,7 @@ index 16ed4be06..22bbb0684 100644
  
      #define vec_nnz(a) _mm512_cmpgt_epi32_mask(a, _mm512_setzero_si512())
  
-@@ -111,14 +125,12 @@ using vec_i8_t = __m128i;
+@@ -111,14 +109,12 @@ using vec_i8_t = __m128i;
      #define vec_max_16(a, b) _mm256_max_epi16(a, b)
      #define vec_min_16(a, b) _mm256_min_epi16(a, b)
      #define vec_slli_16(a, b) _mm256_slli_epi16(a, b)
@@ -2692,7 +2598,7 @@ index 16ed4be06..22bbb0684 100644
  
      #define vec_nnz(a) \
          _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(a, _mm256_setzero_si256())))
-@@ -139,15 +151,13 @@ using vec_i8_t = u64;
+@@ -139,15 +135,13 @@ using vec_i8_t = u64;
      #define vec_max_16(a, b) _mm_max_epi16(a, b)
      #define vec_min_16(a, b) _mm_min_epi16(a, b)
      #define vec_slli_16(a, b) _mm_slli_epi16(a, b)
@@ -2709,8 +2615,224 @@ index 16ed4be06..22bbb0684 100644
          #define vec_nnz(a) \
              _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(a, _mm_setzero_si128())))
      #endif
+diff --git a/src/position.cpp b/src/position.cpp
+index ea0bd4f5b..0a5febaa7 100644
+--- a/src/position.cpp
++++ b/src/position.cpp
+@@ -557,9 +557,9 @@ void Position::set_castling_right(Color c, Square rfrom) {
+ }
+ 
+ 
+-// Sets pinners and where stm can give check. Squares threatened by ~stm are
+-// computed lazily by compute_threats().
+-void Position::set_extra_bitboards() const {
++// Computes blockers, pinners and where stm can give check. Called on demand
++// by ensure_check_info().
++void Position::compute_check_info() const {
+ 
+     update_slider_blockers(WHITE);
+     update_slider_blockers(BLACK);
+@@ -573,11 +573,10 @@ void Position::set_extra_bitboards() const {
+     st->checkSquares[ROOK]   = rookAttacks;
+     st->checkSquares[QUEEN]  = st->checkSquares[BISHOP] | st->checkSquares[ROOK];
+     st->checkSquares[KING]   = 0;
+-
+-    st->threats[ALL_PIECES] = 0;
+ }
+ 
+ 
++// Computes the squares threatened by ~stm. Called on demand by threats_by().
+ void Position::compute_threats() const {
+ 
+     const Bitboard occ  = pieces() ^ pieces(sideToMove, KING);
+@@ -612,7 +611,7 @@ void Position::set_state() const {
+     st->nonPawnMaterial[WHITE] = st->nonPawnMaterial[BLACK] = VALUE_ZERO;
+     st->checkersBB = attackers_to(square<KING>(sideToMove)) & pieces(~sideToMove);
+ 
+-    set_extra_bitboards();
++    clear_extra_bitboards();
+ 
+     for (Bitboard b = pieces(); b;)
+     {
+@@ -777,6 +776,8 @@ bool Position::legal(Move m) const {
+     Square to   = m.to_sq();
+     Piece  pc   = moved_piece(m);
+ 
++    ensure_check_info();
++
+     // Use a slower but simpler function for uncommon cases
+     if (m.type_of() != NORMAL)
+         return MoveList<ALL>(*this).contains(m);
+@@ -837,11 +838,9 @@ bool Position::legal(Move m) const {
+ }
+ 
+ 
+-// Tests whether a legal move gives a check
+-bool Position::gives_check(Move m) const {
+-
+-    assert(m.is_ok());
+-    assert(color_of(moved_piece(m)) == sideToMove);
++// The rare cases of gives_check(): moves of a piece that blocks a line to the enemy king,
++// promotions, castling and en passant
++bool Position::gives_special_check(Move m) const {
+ 
+     Square from = m.from_sq();
+     Square to   = m.to_sq();
+@@ -1018,6 +1017,8 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+             // If there are no pawns attacking the ep square, ep is not possible.
+             if (pawns)
+             {
++                assert(previousSt->checkSquares[KNIGHT]);  // see ensure_check_info()
++
+                 Square   ksq         = square<KING>(them);
+                 Bitboard notBlockers = ~previousSt->blockersForKing[them];
+                 bool     noDiscovery = (from & notBlockers) || file_of(from) == file_of(ksq);
+@@ -1076,7 +1077,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+     }
+ 
+     // Update the key with the final value
+-    st->key = k;
++    st->key = dirties.key = k;
+ 
+     // Switch side before prefetching to get correct history entries
+     sideToMove = ~sideToMove;
+@@ -1115,8 +1116,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+     // Calculate checkers bitboard (if move gives check)
+     st->checkersBB = givesCheck ? attackers_to(square<KING>(them)) & pieces(us) : 0;
+ 
+-    // Update king attacks used for fast check detection
+-    set_extra_bitboards();
++    clear_extra_bitboards();
+ 
+     st->piecePlacement = pack_pieces(board);
+ 
+@@ -1512,6 +1512,27 @@ Key Position::prefetch_key(Move m) const {
+     return adjust_key50<true>(k);
+ }
+ 
++// Returns the exact key of the position after a move. Moves that also change castling rights, set
++// an en passant square or are not normal ones are rare, so they are simply made and taken back.
++Key Position::key_after(Move m) {
++    const Square from       = m.from_sq();
++    const Square to         = m.to_sq();
++    const bool   doublePush = type_of(piece_on(from)) == PAWN && (int(to) ^ int(from)) == 16;
++
++    if (m.type_of() != NORMAL || doublePush
++        || (st->castlingRights & (castlingRightsMask[from] | castlingRightsMask[to])))
++    {
++        do_move(m);
++        const Key k = key();
++        undo_move(m);
++        return k;
++    }
++
++    const Key ep = st->epSquare != SQ_NONE ? Zobrist::enpassant[file_of(st->epSquare)] : 0;
++
++    return prefetch_key(m) ^ ep;
++}
++
+ // Helper used to do/undo a castling move. This is a bit
+ // tricky in Chess960 where from/to squares can overlap.
+ template<bool Do>
+@@ -1575,7 +1596,7 @@ void Position::do_null_move() {
+ 
+     sideToMove = ~sideToMove;
+ 
+-    set_extra_bitboards();
++    clear_extra_bitboards();
+ 
+     st->repetition = 0;
+ 
+diff --git a/src/position.h b/src/position.h
+index 3394b58f0..a5dcd2c29 100644
+--- a/src/position.h
++++ b/src/position.h
+@@ -114,6 +114,7 @@ class Position {
+     Bitboard checkers() const;
+     Bitboard blockers_for_king(Color c) const;
+     Bitboard check_squares(PieceType pt) const;
++    void     ensure_check_info() const;
+     Bitboard pinners(Color c) const;
+ 
+     // Attacks to/from a given square
+@@ -145,6 +146,7 @@ class Position {
+     // Accessing hash keys
+     Key key() const;
+     Key prefetch_key(Move m) const;
++    Key key_after(Move m);
+     Key material_key() const;
+     Key pawn_key() const;
+     Key minor_piece_key() const;
+@@ -180,8 +182,10 @@ class Position {
+     void set_castling_right(Color c, Square rfrom);
+     Key  compute_material_key() const;
+     void set_state() const;
+-    void set_extra_bitboards() const;
++    void clear_extra_bitboards() const;
++    void compute_check_info() const;
+     void compute_threats() const;
++    bool gives_special_check(Move m) const;
+ 
+     // Other helpers
+     template<bool PutPiece, bool ComputeRay = true, class NoRaysContaining = std::nullptr_t>
+@@ -304,11 +308,34 @@ inline Bitboard Position::threats_by(PieceType pt) const {
+ 
+ inline Bitboard Position::checkers() const { return st->checkersBB; }
+ 
+-inline Bitboard Position::blockers_for_king(Color c) const { return st->blockersForKing[c]; }
++// Blockers, pinners and check squares are computed on demand like the threats, since most nodes
++// return before they look at a move. generate() and legal() see to it, so they are there for every
++// move that has been generated or tested. A knight on the king's square always attacks something:
++// an empty set of squares means that they have not been computed yet.
++inline void Position::ensure_check_info() const {
++    if (!st->checkSquares[KNIGHT])
++        compute_check_info();
++}
++
++inline void Position::clear_extra_bitboards() const {
++    st->checkSquares[KNIGHT] = 0;
++    st->threats[ALL_PIECES]  = 0;
++}
+ 
+-inline Bitboard Position::pinners(Color c) const { return st->pinners[c]; }
++inline Bitboard Position::blockers_for_king(Color c) const {
++    assert(st->checkSquares[KNIGHT]);
++    return st->blockersForKing[c];
++}
++
++inline Bitboard Position::pinners(Color c) const {
++    assert(st->checkSquares[KNIGHT]);
++    return st->pinners[c];
++}
+ 
+-inline Bitboard Position::check_squares(PieceType pt) const { return st->checkSquares[pt]; }
++inline Bitboard Position::check_squares(PieceType pt) const {
++    assert(st->checkSquares[KNIGHT]);
++    return st->checkSquares[pt];
++}
+ 
+ inline Key Position::key() const { return adjust_key50(st->key); }
+ 
+@@ -374,6 +401,17 @@ inline bool Position::capture_stage(Move m) const {
+ 
+ inline Piece Position::captured_piece() const { return st->capturedPiece; }
+ 
++// Tests whether a legal move gives a check
++inline bool Position::gives_check(Move m) const {
++    assert(m.is_ok());
++    assert(color_of(moved_piece(m)) == sideToMove);
++
++    if (m.type_of() == NORMAL && !(blockers_for_king(~sideToMove) & m.from_sq()))
++        return check_squares(type_of(moved_piece(m))) & m.to_sq();
++
++    return gives_special_check(m);
++}
++
+ inline void Position::put_piece(Piece pc, Square s, DirtyThreats* const dts) {
+     board[s] = pc;
+     byTypeBB[ALL_PIECES] |= byTypeBB[type_of(pc)] |= s;
 diff --git a/src/search.cpp b/src/search.cpp
-index bdcedff6c..8580aa3d7 100644
+index bdcedff6c..bbe07bc31 100644
 --- a/src/search.cpp
 +++ b/src/search.cpp
 @@ -383,7 +383,7 @@ void Search::Worker::start_searching() {
@@ -2737,7 +2859,19 @@ index bdcedff6c..8580aa3d7 100644
      usize multiPV = usize(options["MultiPV"]);
      Skill skill(options["Skill Level"], options["UCI_LimitStrength"] ? int(options["UCI_Elo"]) : 0);
  
-@@ -2192,7 +2184,7 @@ void SearchManager::clear() {
+@@ -1024,10 +1016,8 @@ Value Search::Worker::search(
+                 if (depth >= 7 && ttData.move && pos.legal(ttData.move)
+                     && !is_decisive(ttData.value))
+                 {
+-                    pos.do_move(ttData.move);
+-                    Key nextPosKey                             = pos.key();
++                    Key nextPosKey                             = pos.key_after(ttData.move);
+                     auto [ttHitNext, ttDataNext, ttWriterNext] = tt.probe(nextPosKey);
+-                    pos.undo_move(ttData.move);
+ 
+                     // Check that the ttValue after the tt move would also trigger a cutoff
+                     if (!is_valid(ttDataNext.value))
+@@ -2192,7 +2182,7 @@ void SearchManager::clear() {
      bestPreviousAverageScore = VALUE_INFINITE;
      previousTimeReduction    = 0.85;
  
@@ -2822,6 +2956,18 @@ index 1e4580f4b..00d125f7b 100644
      Value                bestPreviousAverageScore;
      bool                 stopOnPonderhit;
  
+diff --git a/src/types.h b/src/types.h
+index e465e4ab5..e94010d36 100644
+--- a/src/types.h
++++ b/src/types.h
+@@ -352,6 +352,7 @@ struct DirtyPawnPairs {
+ };
+ 
+ struct Dirties {
++    Key            key;  // of the position after the move
+     DirtyPiece     dirtyPiece;
+     DirtyThreats   dirtyThreats;
+     DirtyPawnPairs dirtyPawnPairs;
 diff --git a/tests/instrumented.py b/tests/instrumented.py
 index 9ef3f30b6..5a4c93f31 100644
 --- a/tests/instrumented.py
