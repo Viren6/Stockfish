@@ -1,0 +1,2878 @@
+diff --git a/AUTHORS b/AUTHORS
+index e6b91370d..6e9462512 100644
+--- a/AUTHORS
++++ b/AUTHORS
+@@ -85,6 +85,7 @@ David (dav1312)
+ David Zar
+ Daylen Yang (daylen)
+ Deshawn Mohan-Smith (GoldenRare)
++Dexter Murphy (consciousdcom)
+ Dieter Dobbelaere (ddobbelaere)
+ DiscanX
+ Dominik Schlösser (domschl)
+@@ -140,6 +141,7 @@ Jean Gauthier (OuaisBla)
+ Jean-Francois Romang (jromang)
+ Jekaa
+ Jerry Donald Watson (jerrydonaldwatson)
++Jiqing Ma (jimaster)
+ jjoshua2
+ Joey (joeyhlu)
+ Jonathan Buladas Dumale (SFisGOD)
+@@ -243,6 +245,7 @@ Peter Schneider (pschneider1968)
+ Peter Zsifkovits (CoffeeOne)
+ Pieter te Brake (pieterteb)
+ PikaCat
++pikammmmm
+ Prahlad Gowtham (PrahladGowtham)
+ Praveen Kumar Tummala (praveentml)
+ Prokop Randáček (ProkopRandacek)
+diff --git a/scripts/pyshbench.py b/scripts/pyshbench.py
+new file mode 100755
+index 000000000..6cfb5adb8
+--- /dev/null
++++ b/scripts/pyshbench.py
+@@ -0,0 +1,898 @@
++#!/usr/bin/python3
++"""Benchmark two chess engines (e.g. stockfish) against each other.
++
++For every run the 'bench' (or 'speedtest') command of the base and the
++test engine is executed concurrently on disjoint sets of physical cores,
++alternating between two core sets from run to run to cancel systematic
++differences between cores.  Consecutive runs form pairs with swapped
++cpu sets (or swapped measurement order when running sequentially); the
++diff and speedup statistics are computed over these pairs so that
++systematic differences between the sets cancel, and an odd trailing
++run is not used.  If the requested number of threads does not fit on an
++engine's core set, the engines are run sequentially on the whole
++machine instead.  Engine affinity is applied while the engines
++idle waiting for input, and the output of both engines is drained
++concurrently, so neither engine can be slowed down by a full pipe.
++
++The benchmark runs until a stopping criterion is met, whichever comes
++first: the 95% CI of the speedup reaching a target width (--ci-target,
++0.3% by default), a maximum number of runs (--max-runs), or a time
++budget (--max-time), enforced by a background timer that kills the
++running engines.  Without limits it runs until interrupted with Ctrl-C;
++the statistics of the completed runs are shown.
++
++Cpu topology, isolation and affinity work on linux (sysfs, procfs) and
++on windows (kernel32 api, at most 64 logical cpus); on other platforms
++the engines run unpinned.
++
++Adapted from https://github.com/hazzl/pyshbench
++
++Usage: pyshbench.py [--speedtest] [--threads N|all] [--ci-target PCT]
++                    [--max-runs N|inf] [--max-time SEC|inf] base test
++"""
++
++import argparse
++import concurrent.futures
++import ctypes
++import functools
++import math
++import os
++import re
++import signal
++import statistics
++import subprocess
++import sys
++import textwrap
++import threading
++import time
++
++# ------------------------------------------------------------- statistics
++
++
++def erf_inv(x):
++    """Inverse of math.erf()"""
++    a = 8 * (math.pi - 3) / (3 * math.pi * (4 - math.pi))
++    y = math.log(1 - x * x)
++    z = 2 / (math.pi * a) + y / 2
++    return math.copysign(math.sqrt(math.sqrt(z * z - y / a) - z), x)
++
++
++def CDF(q):
++    """CDF of the standard Gaussian law"""
++    return 0.5 * (1 + math.erf(q / math.sqrt(2)))
++
++
++def Quantile(p):
++    """Quantile function of the standard Gaussian law"""
++    assert 0 <= p <= 1
++    return math.sqrt(2) * erf_inv(2 * p - 1)
++
++
++def fmt_pm(x):
++    """Format a value for a '+/- x' field, allowing inf and nan"""
++    if math.isinf(x) or math.isnan(x):
++        return f"{x}"
++    return f"{round(x):n}"
++
++
++def fmt_duration(seconds):
++    """Format a duration for human consumption"""
++    if seconds < 60:
++        return f"{seconds:.1f} s"
++    minutes, sec = divmod(int(seconds), 60)
++    if minutes < 60:
++        return f"{minutes} min {sec} s"
++    hours, minutes = divmod(minutes, 60)
++    return f"{hours} h {minutes} min {sec} s"
++
++
++def mean_sem(xs):
++    """Mean and standard error of the mean.  The standard error is
++    infinite when there are fewer than 2 samples."""
++    if len(xs) < 2:
++        return statistics.mean(xs), float("inf")
++    return statistics.mean(xs), statistics.stdev(xs) / math.sqrt(len(xs))
++
++
++MIN_CI_PAIRS = 3  # run pairs needed before the CI target can stop the benchmark
++
++
++def ci_half_width(speedups):
++    """Half width of the 95% CI of the mean speedup, in percent, or
++    None if it cannot be computed yet"""
++    if len(speedups) < 2:
++        return None
++    return Quantile(0.975) * statistics.stdev(speedups) / math.sqrt(len(speedups)) * 100
++
++
++# --------------------------------------------------------------- topology
++
++
++def parse_cpu_list(s):
++    """Parse a kernel cpu list such as '0-3,8,10-11' into a set of ints"""
++    cpus = set()
++    for part in s.strip().split(","):
++        if not part:
++            continue
++        if "-" in part:
++            lo, hi = part.split("-")
++            cpus.update(range(int(lo), int(hi) + 1))
++        else:
++            cpus.add(int(part))
++    return cpus
++
++
++def available_cpus():
++    """The logical cpus we are allowed to use"""
++    try:
++        return sorted(os.sched_getaffinity(0))
++    except AttributeError:  # not linux
++        return list(range(os.cpu_count() or 1))
++
++
++@functools.lru_cache(maxsize=1)
++def windows_topology():
++    """Cores, cache domains and numa nodes of the machine on windows.
++    Returns a dict with 'cores', 'l2', 'l3' and 'numa' as lists of cpu
++    sets, or None on other platforms or when the query fails.  Based on
++    GetLogicalProcessorInformation: a single processor group, i.e. at
++    most 64 logical cpus."""
++    if os.name != "nt":
++        return None
++
++    class CacheDescriptor(ctypes.Structure):
++        _fields_ = [
++            ("level", ctypes.c_ubyte),
++            ("type", ctypes.c_ubyte),  # 0: unified, 1: instruction, 2: data
++            ("associativity", ctypes.c_ubyte),
++            ("line_size", ctypes.c_ushort),
++            ("size", ctypes.c_ulong),
++        ]
++
++    class InfoUnion(ctypes.Union):
++        _fields_ = [
++            ("processor_core", ctypes.c_ubyte),  # smt flag
++            ("numa_node", ctypes.c_ulong),
++            ("cache", CacheDescriptor),
++            ("reserved", ctypes.c_ulonglong * 2),
++        ]
++
++    class Info(ctypes.Structure):
++        _fields_ = [
++            ("mask", ctypes.c_size_t),
++            ("relationship", ctypes.c_int),  # 0: core, 1: numa, 2: cache, ...
++            ("u", InfoUnion),
++        ]
++
++    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
++    kernel32.GetLogicalProcessorInformation.argtypes = [
++        ctypes.POINTER(Info),
++        ctypes.POINTER(ctypes.c_ulong),
++    ]
++    size = ctypes.c_ulong(0)
++    kernel32.GetLogicalProcessorInformation(None, ctypes.byref(size))
++    if size.value == 0 or size.value % ctypes.sizeof(Info) != 0:
++        return None  # query failed, or an unexpected struct layout
++    entries = (Info * (size.value // ctypes.sizeof(Info)))()
++    size = ctypes.c_ulong(ctypes.sizeof(entries))
++    if not kernel32.GetLogicalProcessorInformation(entries, ctypes.byref(size)):
++        return None
++
++    result = {"cores": [], "l2": [], "l3": [], "numa": []}
++    for entry in entries:
++        cpus = {c for c in range(64) if (entry.mask >> c) & 1}
++        if entry.relationship == 0:  # processor core
++            result["cores"].append(cpus)
++        elif entry.relationship == 1:  # numa node
++            result["numa"].append(cpus)
++        elif (
++            entry.relationship == 2  # cache
++            and entry.u.cache.level in (2, 3)
++            and entry.u.cache.type != 1
++        ):
++            result[f"l{entry.u.cache.level}"].append(cpus)
++    return result
++
++
++def windows_domains(kind, cpuset):
++    """Cpus grouped by 'numa', 'l2' or 'l3' domain on windows, or None"""
++    info = windows_topology()
++    if info is None:
++        return None
++    domains, seen = [], set()
++    for domain in info[kind]:
++        cpus = domain & cpuset
++        if not cpus or cpus & seen:
++            return None
++        domains.append(cpus)
++        seen |= cpus
++    return domains if seen == cpuset else None
++
++
++def _windows_set_affinity(pid, cpus):
++    """Pin a process to cpus on windows (single processor group only)"""
++    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
++    kernel32.OpenProcess.restype = ctypes.c_void_p
++    kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
++    kernel32.SetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
++    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
++    mask = 0
++    for c in cpus:
++        mask |= 1 << c
++    if mask >> 64:
++        raise OSError("pinning to cpus beyond 63 is not supported on windows")
++    handle = kernel32.OpenProcess(0x0200, False, pid)  # PROCESS_SET_INFORMATION
++    if not handle:
++        raise OSError(ctypes.get_last_error(), "OpenProcess failed")
++    try:
++        if not kernel32.SetProcessAffinityMask(handle, mask):
++            raise OSError(ctypes.get_last_error(), "SetProcessAffinityMask failed")
++    finally:
++        kernel32.CloseHandle(handle)
++
++
++def set_cpu_affinity(pid, cpus):
++    """Pin a process to the given cpus (linux and windows)"""
++    if hasattr(os, "sched_setaffinity"):
++        os.sched_setaffinity(pid, cpus)
++    elif os.name == "nt":
++        _windows_set_affinity(pid, cpus)
++    else:
++        raise AttributeError("no cpu affinity support on this platform")
++
++
++def core_groups(cpus):
++    """Partition cpus into physical cores, keeping hyperthread siblings
++    together in the same group.  Tries the kernel topology in sysfs
++    first, then falls back to /proc/cpuinfo."""
++
++    cpuset = set(cpus)
++
++    def from_windows():
++        info = windows_topology()
++        if info is None:
++            return None
++        groups, seen = [], set()
++        for domain in info["cores"]:
++            cpugroup = domain & cpuset
++            if not cpugroup or cpugroup & seen:
++                return None
++            groups.append(sorted(cpugroup))
++            seen |= cpugroup
++        return groups if seen == cpuset else None
++
++    def from_sysfs():
++        groups, seen = [], set()
++        for c in cpus:
++            if c in seen:
++                continue
++            path = f"/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list"
++            try:
++                with open(path) as f:
++                    sibs = parse_cpu_list(f.read()) & cpuset
++            except (OSError, ValueError):
++                return None
++            if not sibs:
++                return None
++            groups.append(sorted(sibs))
++            seen |= sibs
++        return groups if seen == cpuset else None
++
++    def from_cpuinfo():
++        info, cur = {}, {}
++        try:
++            with open("/proc/cpuinfo") as f:
++                for line in f:
++                    if not line.strip():
++                        cur = {}
++                        continue
++                    if ":" not in line:
++                        continue
++                    key, val = (t.strip() for t in line.split(":", 1))
++                    cur[key] = val
++                    if key == "core id" and "processor" in cur and "physical id" in cur:
++                        info[int(cur["processor"])] = (cur["physical id"], val)
++        except (OSError, ValueError):
++            return None
++        if set(info) != cpuset:
++            return None
++        bycore = {}
++        for c in cpus:
++            bycore.setdefault(info[c], []).append(c)
++        return list(bycore.values())
++
++    groups = from_windows() or from_sysfs() or from_cpuinfo()
++    if not groups:
++        print("Warning: cannot detect cpu topology, assuming one core per cpu")
++        groups = [[c] for c in cpus]
++    return sorted(groups, key=lambda g: g[0])
++
++
++def cache_domains(cpus, level):
++    """Cpus grouped by the cache of the given level, or None"""
++    cpuset = set(cpus)
++    if windows_topology() is not None:
++        return windows_domains(f"l{level}", cpuset)
++    domains, seen = [], set()
++    for c in cpus:
++        if c in seen:
++            continue
++        shared = set()
++        try:
++            for idx in os.listdir(f"/sys/devices/system/cpu/cpu{c}/cache"):
++                if not idx.startswith("index"):
++                    continue
++                base = f"/sys/devices/system/cpu/cpu{c}/cache/{idx}"
++                with open(f"{base}/level") as f:
++                    if int(f.read()) != level:
++                        continue
++                with open(f"{base}/shared_cpu_list") as f:
++                    shared |= parse_cpu_list(f.read())
++        except (OSError, ValueError):
++            return None
++        shared &= cpuset
++        if not shared or shared & seen:
++            return None
++        domains.append(shared)
++        seen |= shared
++    return domains if seen == cpuset else None
++
++
++def numa_domains(cpus):
++    """Cpus grouped by numa node, or None"""
++    if windows_topology() is not None:
++        return windows_domains("numa", set(cpus))
++    bynode = {}
++    for c in cpus:
++        try:
++            nodes = [
++                d
++                for d in os.listdir(f"/sys/devices/system/cpu/cpu{c}")
++                if d.startswith("node")
++            ]
++        except OSError:
++            return None
++        if len(nodes) != 1:
++            return None
++        bynode.setdefault(nodes[0], set()).add(c)
++    return list(bynode.values())
++
++
++def isolation_units(cpus, groups):
++    """The units to alternate between the engines: the coarsest of numa
++    node, L3 or L2 cache domain partitioning with at least two domains,
++    falling back to physical cores.  Units are lists of core groups."""
++
++    def as_units(domains):
++        """Merge core groups into domains, or None if the domains do not
++        partition the core groups"""
++        units, covered = [], set()
++        for domain in domains:
++            inside = [g for g in groups if set(g) <= domain]
++            flat = {c for g in inside for c in g}
++            if flat != domain or flat & covered:
++                return None
++            units.append(inside)
++            covered |= flat
++        return units if covered == set(cpus) else None
++
++    candidates = [
++        ("NUMA node", numa_domains(cpus)),
++        ("L3 cache domain", cache_domains(cpus, 3)),
++        ("L2 cache domain", cache_domains(cpus, 2)),
++    ]
++    for name, domains in candidates:
++        if not domains or len(domains) < 2 or len(domains) >= len(groups):
++            continue
++        units = as_units(domains)
++        if units:
++            return name, units
++    return "physical core", [[g] for g in groups]
++
++
++# -------------------------------------------------------------- measuring
++
++
++NPS_RE = re.compile(r"Nodes/second\s*:\s*(\d+)")
++NODES_RE = re.compile(r"nodes searched\s*:\s*(\d+)", re.IGNORECASE)
++NAME_RE = re.compile(r"^id name (.+?)\s*$", re.MULTILINE)
++
++
++class EngineError(Exception):
++    pass
++
++
++ENGINE_TIMEOUT = 600  # seconds to wait for an engine to finish 'bench'
++
++_live_procs = set()  # engine processes that are currently running
++
++_time_exceeded = False  # set when the --max-time budget is exceeded
++
++
++def kill_live_engines():
++    """Kill all engines that are currently running"""
++    for proc in list(_live_procs):
++        try:
++            proc.kill()
++        except OSError:
++            pass
++
++
++def _sigint_handler(signum, frame):
++    # kill the engines so that pending reads finish immediately, then
++    # behave like the default handler
++    kill_live_engines()
++    raise KeyboardInterrupt
++
++
++def _expire_time_budget():
++    """Kill the engines once the time budget is exceeded (timer thread)"""
++    global _time_exceeded
++    _time_exceeded = True
++    kill_live_engines()
++
++
++def run_engine(engine, commands, cpus=None):
++    """Start engine, feed it commands on stdin, return its full output"""
++    try:
++        proc = subprocess.Popen(
++            [engine],
++            stdin=subprocess.PIPE,
++            stdout=subprocess.PIPE,
++            stderr=subprocess.STDOUT,
++            text=True,
++            errors="replace",
++        )
++    except OSError as e:
++        raise EngineError(f"cannot start {engine}: {e}")
++    _live_procs.add(proc)
++    try:
++        # The engine idles until it receives input, so pinning it now
++        # cannot race with the benchmark itself.
++        if cpus is not None:
++            try:
++                set_cpu_affinity(proc.pid, cpus)
++            except (AttributeError, OSError) as e:
++                print(f"Warning: could not pin {engine} to cpus {cpus}: {e}")
++        try:
++            out, _ = proc.communicate(commands, timeout=ENGINE_TIMEOUT)
++        except subprocess.TimeoutExpired:
++            proc.kill()
++            proc.communicate()
++            raise EngineError(f"{engine} did not finish within {ENGINE_TIMEOUT} s")
++    finally:
++        _live_procs.discard(proc)
++    return out
++
++
++def measure(engine, command, cpus=None):
++    """Run one test command of the engine pinned to cpus, returns
++    (nps, nodes searched)"""
++    out = run_engine(engine, f"uci\n{command}\nquit\n", cpus)
++    m = NPS_RE.search(out)
++    if not m:
++        raise EngineError(
++            f"no 'Nodes/second' found in output of {engine} "
++            f"(engine crashed or not uci compatible?), output was:\n{out[:1000]}"
++        )
++    nodes = NODES_RE.search(out)
++    return int(m.group(1)), int(nodes.group(1)) if nodes else None
++
++
++def nodes_summary(nodes):
++    """Human readable summary of the node counts over all runs"""
++    if not nodes or None in nodes:
++        return "?"
++    lo, hi = min(nodes), max(nodes)
++    return f"{lo}" if lo == hi else f"{lo}..{hi} (varies between runs!)"
++
++
++# ------------------------------------------------------------------- cli
++
++
++def threads_arg(s):
++    """Parse the --threads argument: an integer >= 1 or 'all'"""
++    if s == "all":
++        return s
++    try:
++        n = int(s)
++    except ValueError:
++        raise argparse.ArgumentTypeError(f"invalid thread count {s!r}")
++    if n < 1:
++        raise argparse.ArgumentTypeError("thread count must be >= 1")
++    return n
++
++
++def ci_target_arg(s):
++    """Parse the --ci-target argument: a non-negative number of percent"""
++    try:
++        v = float(s)
++    except ValueError:
++        raise argparse.ArgumentTypeError(f"invalid CI target {s!r}")
++    if v < 0:
++        raise argparse.ArgumentTypeError("CI target must be >= 0")
++    return v
++
++
++def max_runs_arg(s):
++    """Parse the --max-runs argument: a positive integer or 'inf'"""
++    if s == "inf":
++        return float("inf")
++    try:
++        n = int(s)
++    except ValueError:
++        raise argparse.ArgumentTypeError(f"invalid run count {s!r}")
++    if n < 1:
++        raise argparse.ArgumentTypeError("run count must be >= 1")
++    return n
++
++
++def max_time_arg(s):
++    """Parse the --max-time argument: a positive number of seconds or 'inf'"""
++    if s == "inf":
++        return float("inf")
++    try:
++        v = float(s)
++    except ValueError:
++        raise argparse.ArgumentTypeError(f"invalid time budget {s!r}")
++    if v <= 0:
++        raise argparse.ArgumentTypeError("time budget must be > 0")
++    return v
++
++
++def parse_args():
++    parser = argparse.ArgumentParser(
++        description="Benchmark two chess engines against each other by running "
++        "'bench' (default) or 'speedtest' on both. Runs until the 95% CI of "
++        "the speedup reaches the target width (0.3% by default), or another "
++        "limit is reached; without limits until interrupted with Ctrl-C."
++    )
++    parser.add_argument("base", help="path to the baseline engine")
++    parser.add_argument("test", help="path to the test engine")
++    parser.add_argument(
++        "--speedtest",
++        action="store_true",
++        help="run the engines' 'speedtest' command instead of 'bench' "
++        "(the engine default movetime of 150 s per engine run applies)",
++    )
++    parser.add_argument(
++        "--threads",
++        default="1",
++        type=threads_arg,
++        metavar="N|all",
++        help="threads per engine, an integer or 'all' (default: 1). If the "
++        "threads do not fit on the core set of an engine, the engines run "
++        "sequentially on the whole machine. The hash size scales with the "
++        "threads, matching the engine defaults at the default thread count "
++        "(16 MiB per thread for bench, 128 MiB per thread for speedtest)",
++    )
++    parser.add_argument(
++        "--ci-target",
++        default=0.3,
++        type=ci_target_arg,
++        metavar="PCT",
++        help="stop once the 95%% CI of the speedup is at most PCT percent "
++        "wide; 0 disables the target (default: 0.3)",
++    )
++    parser.add_argument(
++        "--max-runs",
++        default=float("inf"),
++        type=max_runs_arg,
++        metavar="N",
++        help="stop after at most N completed runs (default: inf)",
++    )
++    parser.add_argument(
++        "--max-time",
++        default=float("inf"),
++        type=max_time_arg,
++        metavar="SEC",
++        help="stop once SEC seconds have elapsed, killing running engines "
++        "like Ctrl-C (default: inf)",
++    )
++    return parser.parse_args()
++
++
++def test_command(kind, threads):
++    """The engine command running one measurement.  The hash size scales
++    with the thread count, matching the engine defaults at the default
++    thread count (16 MiB per thread for bench, 128 MiB for speedtest)."""
++    if kind == "speedtest":
++        return f"speedtest {threads} {128 * threads}"
++    return f"bench {16 * threads} {threads} 13"
++
++
++def main():
++    args = parse_args()
++    base_engine, test_engine = args.base, args.test
++    kind = "speedtest" if args.speedtest else "bench"
++
++    # kill the engines immediately when interrupted with Ctrl-C
++    signal.signal(signal.SIGINT, _sigint_handler)
++
++    print("Base:", base_engine)
++    print("Test:", test_engine)
++
++    # determine the physical cores and two disjoint sets of them to run
++    # the engines on, alternating from run to run
++    cpus = available_cpus()
++    groups = core_groups(cpus)
++    level, units = isolation_units(cpus, groups)
++    threads = len(cpus) if args.threads == "all" else args.threads
++    threads_str = f"all ({threads})" if args.threads == "all" else str(threads)
++    command = test_command(kind, threads)
++    print(f"Test kind: {kind}, threads: {threads_str}")
++    print(f"Engine command: {command}")
++
++    # alternate whole isolation units (cache domains or cores) between
++    # the engines, swapping every run
++    if len(units) >= 2:
++        engine_sets = [[], []]  # core groups per engine
++        for j, unit in enumerate(units):
++            engine_sets[j % 2].append(unit)
++        cpu_sets = [
++            sorted(c for unit in engine_set for group in unit for c in group)
++            for engine_set in engine_sets
++        ]
++        cores_per_set = min(sum(len(unit) for unit in s) for s in engine_sets)
++    else:
++        cpu_sets = None
++
++    # the engines can run concurrently if each engine fits with its
++    # threads on its own set of cores
++    if cpu_sets is not None and threads <= cores_per_set:
++        print(f"Isolating engines per {level}")
++        print("CPU sets:")
++        for s in cpu_sets:
++            print(
++                textwrap.fill(
++                    str(s), width=76, initial_indent="  ", subsequent_indent="  "
++                )
++            )
++        sequential = False
++    else:
++        if cpu_sets is None:
++            print("Not enough cores to isolate the engines, running sequentially")
++        else:
++            print(
++                f"Not enough cores per engine set for {threads_str} threads, "
++                "running sequentially"
++            )
++        if threads > len(cpus):
++            print(f"Warning: {threads} threads on only {len(cpus)} cpus")
++        sequential = True
++
++    base, test, speedup = [], [], []
++    pair_diff, pair_speedup = [], []
++    running_estimates = []
++    base_nodes, test_nodes = [], []
++    stop_message = None
++    start_time = None
++    timer = None
++
++    def time_budget_message(runs):
++        return f"Stopped after {runs} runs: time budget of {args.max_time:g} s exceeded"
++
++    try:
++        # check that both engines start, and get their uci names (this
++        # also warms them up before the first measured run)
++        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
++            base_fut = pool.submit(run_engine, base_engine, "uci\nquit\n")
++            test_fut = pool.submit(run_engine, test_engine, "uci\nquit\n")
++            m = NAME_RE.search(base_fut.result())
++            base_name = m.group(1) if m else base_engine
++            m = NAME_RE.search(test_fut.result())
++            test_name = m.group(1) if m else test_engine
++        print("Base engine:", base_name)
++        print("Test engine:", test_name)
++
++        print(
++            "{:>3} {:>12} {:>12} {:>12} {:>9} {:>18}".format(
++                "run", "base", "test", "diff", "speedup", "estimate +/- CI/2"
++            )
++        )
++
++        # a background timer enforces the time budget by killing the
++        # engines, like Ctrl-C
++        start_time = time.monotonic()
++        if args.max_time != float("inf"):
++            timer = threading.Timer(args.max_time, _expire_time_budget)
++            timer.daemon = True
++            timer.start()
++
++        i = 0
++        while True:
++            if _time_exceeded:
++                stop_message = time_budget_message(len(base))
++                break
++            i += 1
++            if sequential:
++                # not enough cores: run the engines one after the other,
++                # alternating the order to cancel drift over time
++                if i % 2 == 1:
++                    b = measure(base_engine, command, cpus)
++                    t = measure(test_engine, command, cpus)
++                else:
++                    t = measure(test_engine, command, cpus)
++                    b = measure(base_engine, command, cpus)
++            else:
++                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
++                    base_fut = pool.submit(
++                        measure, base_engine, command, cpu_sets[(i - 1) % 2]
++                    )
++                    test_fut = pool.submit(
++                        measure, test_engine, command, cpu_sets[i % 2]
++                    )
++                    b, t = base_fut.result(), test_fut.result()
++            base.append(b[0])
++            test.append(t[0])
++            base_nodes.append(b[1])
++            test_nodes.append(t[1])
++            sp = t[0] / b[0]
++            speedup.append(sp)
++            if i % 2 == 0:
++                # this run and the previous one had swapped cpu sets (or
++                # swapped measurement order): pair them so systematic
++                # differences between the sets cancel
++                pair_diff.append(((test[-2] - base[-2]) + (test[-1] - base[-1])) / 2)
++                pair_speedup.append((speedup[-2] * speedup[-1]) ** 0.5)
++            half = ci_half_width(pair_speedup)
++            est_str = "-"
++            if half is not None:
++                est_pct = (statistics.mean(pair_speedup) - 1.0) * 100
++                est_str = f"{est_pct:+.2f}% +/- {half:.2f}%"
++                running_estimates.append((est_pct, half))
++            print(
++                f"{i:>3} {b[0]:>12n} {t[0]:>12n} {t[0] - b[0]:>+12n} {(sp - 1.0) * 100:>+8.2f}% {est_str:>18}"
++            )
++            # stopping criteria, whichever comes first
++            if (
++                half is not None
++                and len(pair_speedup) >= MIN_CI_PAIRS
++                and 2 * half <= args.ci_target
++            ):
++                stop_message = (
++                    f"Stopped after {i} runs: CI target of {args.ci_target:g}% reached "
++                    f"(width {2 * half:.2f}%)"
++                )
++                break
++            if i >= args.max_runs:
++                width = "" if half is None else f" (CI width {2 * half:.2f}%)"
++                stop_message = f"Stopped after {i} runs: --max-runs reached{width}"
++                break
++    except KeyboardInterrupt:
++        kill_live_engines()
++        stop_message = f"Interrupted after {len(base)} runs"
++    except EngineError:
++        # engines killed by the time budget report truncated output
++        if _time_exceeded:
++            stop_message = time_budget_message(len(base))
++        else:
++            raise
++    finally:
++        if timer is not None:
++            timer.cancel()
++
++    if stop_message:
++        print("\n" + stop_message)
++        if start_time is not None:
++            elapsed = time.monotonic() - start_time
++            print(f"Benchmarking time: {fmt_duration(elapsed)}")
++    if not base:
++        sys.exit(1)
++
++    # diff and speedup statistics are computed over the run pairs; with
++    # fewer than 2 runs there is no pair and the single run is used
++    if pair_diff:
++        diff_values, speedup_values = pair_diff, pair_speedup
++    else:
++        diff_values = [t - b for b, t in zip(base, test)]
++        speedup_values = speedup
++    base_mean, base_sem = mean_sem(base)
++    test_mean, test_sem = mean_sem(test)
++    diff_mean, diff_sem = mean_sem(diff_values)
++    speedup_mean, speedup_sem = mean_sem(speedup_values)
++    ci = Quantile(0.975)
++
++    title = f"Result of {len(base):3n} runs ({command})"
++    print(f"\n{title}\n{'=' * len(title)}")
++
++    def p_faster(threshold):
++        """P(true speedup >= threshold percent)"""
++        limit = 1.0 + threshold / 100
++        if math.isinf(speedup_sem) or math.isnan(speedup_sem):
++            return float("nan")
++        if speedup_sem == 0:
++            return (
++                1.0 if speedup_mean > limit else (0.5 if speedup_mean == limit else 0.0)
++            )
++        return CDF((speedup_mean - limit) / speedup_sem)
++
++    speedup_pct = (speedup_mean - 1.0) * 100
++    # window of speedup thresholds around the measured speedup
++    center = round(speedup_pct / 0.25) * 0.25
++    thresholds = sorted({0.0} | {center + 0.25 * k for k in range(-2, 3)})
++
++    lines = [
++        (
++            f"base ({os.path.basename(base_engine)})",
++            f"{round(base_mean):>12n} +/- {fmt_pm(ci * base_sem)} nps  (nodes searched: {nodes_summary(base_nodes)})",
++        ),
++        (
++            f"test ({os.path.basename(test_engine)})",
++            f"{round(test_mean):>12n} +/- {fmt_pm(ci * test_sem)} nps  (nodes searched: {nodes_summary(test_nodes)})",
++        ),
++        (
++            "diff",
++            f"{round(diff_mean):>+12n} +/- {fmt_pm(ci * diff_sem)}",
++        ),
++        (
++            "speedup (test/base)",
++            f"{speedup_pct:>+7.2f}%   [95% CI: {speedup_pct - ci * speedup_sem * 100:>+7.2f}% .. {speedup_pct + ci * speedup_sem * 100:>+7.2f}%]",
++        ),
++    ]
++    if len(running_estimates) >= 2:
++        consistent = sum(
++            abs(speedup_pct - est) <= half for est, half in running_estimates
++        )
++        total = len(running_estimates)
++        lines.append(
++            (
++                "running estimates consistent with final",
++                f"{consistent} of {total} ({100 * consistent / total:.1f}%)",
++            )
++        )
++    probs_start = len(lines)
++    lines += [
++        (
++            "P(test faster than base)"
++            if t == 0
++            else f"P(test {t:+.2f}% faster than base)",
++            f"{100 * p_faster(t):>7.2f}%",
++        )
++        for t in thresholds
++    ]
++
++    width = max(len(label) for label, _ in lines)
++    for i, (label, value) in enumerate(lines):
++        if i == 3 or i == probs_start:
++            # blank lines before the speedup and the probabilities
++            print()
++        print(f"{label:<{width}} = {value}")
++
++    if len(base) > 1 and len(base) % 2 == 1:
++        print(
++            "\nNote: odd run count, the last run has no swap partner "
++            "and is not used in the diff and speedup statistics."
++        )
++
++    if (
++        base_nodes
++        and test_nodes
++        and None not in base_nodes
++        and None not in test_nodes
++        and len(set(base_nodes)) == 1
++        and len(set(test_nodes)) == 1
++        and base_nodes[0] != test_nodes[0]
++    ):
++        print("\nNote: the engines searched a different number of nodes.")
++
++    cpu = ""
++    if os.path.exists("/proc/cpuinfo"):
++        exp = re.compile(r"^model name\s+:\s+(.*)$")
++        with open("/proc/cpuinfo", "r") as infile:
++            for line in infile:
++                m = exp.match(line)
++                if m:
++                    cpu = m.group(1)
++                    break
++    if cpu == "":
++        cpu = "unknown"
++    print("\nCPU:", len(groups), "x", cpu)
++    print("Hyperthreading:", "on" if any(len(g) > 1 for g in groups) else "off", "\n")
++
++
++if __name__ == "__main__":
++    try:
++        main()
++    except EngineError as e:
++        sys.exit(f"Error: {e}")
+diff --git a/src/engine.cpp b/src/engine.cpp
+index e116029d5..40e3f8af9 100644
+--- a/src/engine.cpp
++++ b/src/engine.cpp
+@@ -20,6 +20,7 @@
+ 
+ #include <algorithm>
+ #include <cassert>
++#include <cstdlib>
+ #include <filesystem>
+ #include <iosfwd>
+ #include <memory>
+@@ -73,7 +74,11 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
+     options.add(  //
+       "NumaPolicy", Option("auto", [this](const Option& o) {
+           if (!set_numa_config_from_option(o))
+-              return "NumaPolicy: invalid value '" + std::string(o) + "', keeping previous config.";
++          {
++              sync_cout << "info string CRITICAL ERROR: NumaPolicy: invalid value '"
++                        << std::string(o) << "'" << sync_endl;
++              std::exit(EXIT_FAILURE);
++          }
+           return numa_config_information_as_string() + "\n"
+                + thread_allocation_information_as_string();
+       }));
+diff --git a/src/misc.h b/src/misc.h
+index 27b156bb6..0f8287da0 100644
+--- a/src/misc.h
++++ b/src/misc.h
+@@ -212,6 +212,7 @@ class ValueList {
+    public:
+     usize size() const { return size_; }
+     int   ssize() const { return int(size_); }
++    void  clear() { size_ = 0; }
+     void  push_back(const T& value) {
+         assert(size_ < MaxSize);
+         values_[size_++] = value;
+@@ -232,6 +233,11 @@ class ValueList {
+         assert(size_ <= MaxSize);
+         return result;
+     }
++    void append(const T* first, const T* last) {
++        assert(usize(last - first) <= MaxSize - size_);
++        std::copy(first, last, values_ + size_);
++        size_ += last - first;
++    }
+ 
+    private:
+     T     values_[MaxSize];
+@@ -530,11 +536,14 @@ void move_to_front(std::vector<T>& vec, Predicate pred) {
+ 
+ #if defined(__GNUC__)
+     #define sf_always_inline inline __attribute__((always_inline))
++    #define sf_never_inline __attribute__((noinline))
+ #elif defined(_MSC_VER)
+     #define sf_always_inline __forceinline
++    #define sf_never_inline __declspec(noinline)
+ #else
+     // plain inline for other compilers
+     #define sf_always_inline inline
++    #define sf_never_inline
+ #endif
+ 
+ #if defined(__clang__)
+diff --git a/src/nnue/features/full_threats.cpp b/src/nnue/features/full_threats.cpp
+index 1b672a549..254b96e57 100644
+--- a/src/nnue/features/full_threats.cpp
++++ b/src/nnue/features/full_threats.cpp
+@@ -116,9 +116,10 @@ sf_always_inline IndexType FullThreats::make_index(
+          + threat_luts.lut2[type_of(attacker)][from_oriented][to_oriented];
+ }
+ 
+-// Get a list of indices for active features in ascending order
+-
+-void FullThreats::append_active_indices(Color perspective, const Position& pos, IndexList& active) {
++void FullThreats::list_active_rows(Color                   perspective,
++                                   const Position&         pos,
++                                   const ThreatWeightType* weights,
++                                   RowLists&               lists) {
+     const Square   ksq                = pos.square<KING>(perspective);
+     const Bitboard occupied           = pos.pieces();
+     const Bitboard pawnTargets        = pos.pieces(KNIGHT, ROOK);
+@@ -135,7 +136,7 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos,
+             Piece     attacked = pos.piece_on(to);
+             Piece     attacker = make_piece(c, PAWN);
+             IndexType index    = make_index(perspective, attacker, from, to, attacked, ksq);
+-            active.push_back_if_lt(index, Dimensions);
++            lists.push(RowLists::row(weights, index), true, index < Dimensions);
+         }
+     };
+ 
+@@ -161,22 +162,19 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos,
+                     Square    to       = pop_lsb(attacks);
+                     Piece     attacked = pos.piece_on(to);
+                     IndexType index    = make_index(perspective, attacker, from, to, attacked, ksq);
+-                    active.push_back_if_lt(index, Dimensions);
++                    lists.push(RowLists::row(weights, index), true, index < Dimensions);
+                 }
+             }
+         }
+     }
+ }
+ 
+-// Get a list of indices for recently changed features
+-
+-void FullThreats::append_changed_indices(Color                   perspective,
+-                                         Square                  ksq,
+-                                         const DiffType&         diff,
+-                                         IndexList&              removed,
+-                                         IndexList&              added,
+-                                         const ThreatWeightType* prefetchBase,
+-                                         IndexType               prefetchStride) {
++void FullThreats::list_changed_rows(Color                   perspective,
++                                    Square                  ksq,
++                                    const DiffType&         diff,
++                                    const ThreatWeightType* weights,
++                                    RowLists&               lists,
++                                    bool                    takeBack) {
+     const unsigned orient    = OrientTBL[ksq] ^ (56 * perspective);
+     const unsigned pair_swap = 0x88 * perspective;
+     const auto*    lut1_flat = &threat_luts.lut1[0][0];
+@@ -191,25 +189,17 @@ void FullThreats::append_changed_indices(Color                   perspective,
+ 
+         const IndexType index = lut1_flat[pair ^ pair_swap][from < to] + plut2[from][to];
+ 
+-        if (prefetchBase)
+-            prefetch_row(prefetchBase, index, prefetchStride);
+-
+-        if (raw >> 31)
+-            added.push_back_if_lt(index, Dimensions);
+-        else
+-            removed.push_back_if_lt(index, Dimensions);
++        lists.push(RowLists::fetched_row(weights, index), dirty.add() != takeBack,
++                   index < Dimensions);
+     }
+ }
+ 
+-void FullThreats::append_changed_indices_both(Square                  white_ksq,
+-                                              Square                  black_ksq,
+-                                              const DiffType&         diff,
+-                                              IndexList&              white_removed,
+-                                              IndexList&              white_added,
+-                                              IndexList&              black_removed,
+-                                              IndexList&              black_added,
+-                                              const ThreatWeightType* prefetchBase,
+-                                              IndexType               prefetchStride) {
++void FullThreats::list_changed_rows_both(Square                  white_ksq,
++                                         Square                  black_ksq,
++                                         const DiffType&         diff,
++                                         const ThreatWeightType* weights,
++                                         RowLists&               white_lists,
++                                         RowLists&               black_lists) {
+     const unsigned w_orient  = OrientTBL[white_ksq];
+     const unsigned b_orient  = OrientTBL[black_ksq] ^ 56;
+     const auto*    lut1_flat = &threat_luts.lut1[0][0];
+@@ -230,22 +220,10 @@ void FullThreats::append_changed_indices_both(Square                  white_ksq,
+         const unsigned  b_to        = to ^ b_orient;
+         const IndexType black_index = lut1_flat[pair ^ 0x88][b_from < b_to] + plut2[b_from][b_to];
+ 
+-        if (prefetchBase)
+-        {
+-            prefetch_row(prefetchBase, white_index, prefetchStride);
+-            prefetch_row(prefetchBase, black_index, prefetchStride);
+-        }
+-
+-        if (raw >> 31)
+-        {
+-            white_added.push_back_if_lt(white_index, Dimensions);
+-            black_added.push_back_if_lt(black_index, Dimensions);
+-        }
+-        else
+-        {
+-            white_removed.push_back_if_lt(white_index, Dimensions);
+-            black_removed.push_back_if_lt(black_index, Dimensions);
+-        }
++        white_lists.push(RowLists::fetched_row(weights, white_index), dirty.add(),
++                         white_index < Dimensions);
++        black_lists.push(RowLists::fetched_row(weights, black_index), dirty.add(),
++                         black_index < Dimensions);
+     }
+ }
+ 
+diff --git a/src/nnue/features/full_threats.h b/src/nnue/features/full_threats.h
+index edc3e10f6..6a7ad411a 100644
+--- a/src/nnue/features/full_threats.h
++++ b/src/nnue/features/full_threats.h
+@@ -55,33 +55,32 @@ class FullThreats {
+ 
+     // Maximum number of simultaneously active features.
+     static constexpr IndexType MaxActiveDimensions = 256;
+-    using IndexList                                = ValueList<u16, MaxActiveDimensions>;
+     using DiffType                                 = DirtyThreats;
+ 
+     static IndexType
+     make_index(Color perspective, Piece attkr, Square from, Square to, Piece attkd, Square ksq);
+ 
+-    // Get a list of indices for active features
+-    static void append_active_indices(Color perspective, const Position& pos, IndexList& active);
+-
+-    // Get a list of indices for recently changed features
+-    static void append_changed_indices(Color                   perspective,
+-                                       Square                  ksq,
++    // List the rows of all active features, as rows to add
++    static void list_active_rows(Color                   perspective,
++                                 const Position&         pos,
++                                 const ThreatWeightType* weights,
++                                 RowLists&               lists);
++
++    // List the rows of recently changed features, for one perspective or for both. The other way
++    // round if the last move is taken back.
++    static void list_changed_rows(Color                   perspective,
++                                  Square                  ksq,
++                                  const DiffType&         diff,
++                                  const ThreatWeightType* weights,
++                                  RowLists&               lists,
++                                  bool                    takeBack);
++
++    static void list_changed_rows_both(Square                  white_ksq,
++                                       Square                  black_ksq,
+                                        const DiffType&         diff,
+-                                       IndexList&              removed,
+-                                       IndexList&              added,
+-                                       const ThreatWeightType* prefetchBase   = nullptr,
+-                                       IndexType               prefetchStride = 0);
+-
+-    static void append_changed_indices_both(Square                  white_ksq,
+-                                            Square                  black_ksq,
+-                                            const DiffType&         diff,
+-                                            IndexList&              white_removed,
+-                                            IndexList&              white_added,
+-                                            IndexList&              black_removed,
+-                                            IndexList&              black_added,
+-                                            const ThreatWeightType* prefetchBase   = nullptr,
+-                                            IndexType               prefetchStride = 0);
++                                       const ThreatWeightType* weights,
++                                       RowLists&               white_lists,
++                                       RowLists&               black_lists);
+ };
+ 
+ }  // namespace Stockfish::Eval::NNUE::Features
+diff --git a/src/nnue/features/k32h3.cpp b/src/nnue/features/k32h3.cpp
+index 205bebf07..230b9f9ec 100644
+--- a/src/nnue/features/k32h3.cpp
++++ b/src/nnue/features/k32h3.cpp
+@@ -102,19 +102,26 @@ IndexType K32H3::make_index(Color perspective, Square s, Piece pc, Square ksq) {
+     return IndexType(s) ^ offsets[perspective * SQUARE_NB + ksq][pc];
+ }
+ 
+-// Get a list of indices for recently changed features
+-
+-void K32H3::append_changed_indices(
+-  Color perspective, Square ksq, const DiffType& diff, IndexList& removed, IndexList& added) {
+-    removed.push_back(make_index(perspective, diff.from, diff.pc, ksq));
++void K32H3::list_changed_rows(Color             perspective,
++                              Square            ksq,
++                              const DiffType&   diff,
++                              const WeightType* weights,
++                              RowLists&         lists,
++                              bool              takeBack) {
++    const auto push = [&](Square s, Piece pc, bool add) {
++        lists.push(RowLists::fetched_row(weights, make_index(perspective, s, pc, ksq)),
++                   add != takeBack);
++    };
++
++    push(diff.from, diff.pc, false);
+     if (diff.to != SQ_NONE)
+-        added.push_back(make_index(perspective, diff.to, diff.pc, ksq));
++        push(diff.to, diff.pc, true);
+ 
+     if (diff.remove_sq != SQ_NONE)
+-        removed.push_back(make_index(perspective, diff.remove_sq, diff.remove_pc, ksq));
++        push(diff.remove_sq, diff.remove_pc, false);
+ 
+     if (diff.add_sq != SQ_NONE)
+-        added.push_back(make_index(perspective, diff.add_sq, diff.add_pc, ksq));
++        push(diff.add_sq, diff.add_pc, true);
+ }
+ 
+ int K32H3::block(const Position& pos, Color perspective) {
+diff --git a/src/nnue/features/k32h3.h b/src/nnue/features/k32h3.h
+index e4e8f096d..4a27a498c 100644
+--- a/src/nnue/features/k32h3.h
++++ b/src/nnue/features/k32h3.h
+@@ -125,9 +125,13 @@ class K32H3 {
+     // on some square
+     static IndexType make_index(Color perspective, Square s, Piece pc, Square ksq);
+ 
+-    // Get a list of indices for recently changed features
+-    static void append_changed_indices(
+-      Color perspective, Square ksq, const DiffType& diff, IndexList& removed, IndexList& added);
++    // List the rows of recently changed features, the other way round if the last move is taken back
++    static void list_changed_rows(Color             perspective,
++                                  Square            ksq,
++                                  const DiffType&   diff,
++                                  const WeightType* weights,
++                                  RowLists&         lists,
++                                  bool              takeBack);
+ 
+     // Returns whether the change stored in this DirtyPiece means that a full
+     // accumulator refresh is required
+diff --git a/src/nnue/features/pp_3wide.cpp b/src/nnue/features/pp_3wide.cpp
+index f8a5d446a..fa4ed5c89 100644
+--- a/src/nnue/features/pp_3wide.cpp
++++ b/src/nnue/features/pp_3wide.cpp
+@@ -50,15 +50,15 @@ static inline __m256i pp_idx_epi16(__m256i a, __m256i b) {
+ }
+ #endif
+ 
+-template<usize N>
+-static void append_indices_impl(Color perspective,
+-                                const Square (&ksq)[N],
+-                                Bitboard updated,
+-                                Bitboard pawnsW,
+-                                Bitboard pawnsB,
+-                                PP_3Wide::IndexList* const (&out)[N],
+-                                [[maybe_unused]] const ThreatWeightType* prefetchBase,
+-                                [[maybe_unused]] IndexType               prefetchStride) {
++// Calls push(i, index) for perspective number i and every pair of the updated pawns with each other
++// and with the unchanged ones
++template<usize N, typename Push>
++static void for_each_pair(Color perspective,
++                          const Square (&ksq)[N],
++                          Bitboard updated,
++                          Bitboard pawnsW,
++                          Bitboard pawnsB,
++                          Push&&   push) {
+     static_assert(N == 1 || N == 2);
+ 
+     if (!updated)
+@@ -98,12 +98,12 @@ static void append_indices_impl(Color perspective,
+             const u16      aId   = u16(((u8(a) ^ orientation[i]) - 8) + ((enemy & a) ? 48 : 0));
+             const __m256i  pids  = _mm256_cvtepu8_epi16(
+               _mm512_castsi512_si128(_mm512_maskz_compress_epi8(partners, ids[i])));
+-            const __m256i feats = pp_idx_epi16(_mm256_set1_epi16(aId), pids);
+-            // Position::set material limits bound refresh lists to 232 entries:
+-            // 80 + 8 * (16 - P) + 2 * P + P * (P - 1) / 2, for P <= 16 pawns.
+-            // Updates have at most 96 threats + 120 pairs. Both fit in 256 entries
+-            // including the 15 extra lanes written by an unmasked store.
+-            _mm256_storeu_epi16(out[i]->make_space(n), feats);
++
++            alignas(32) u16 feats[16];
++            _mm256_store_si256(reinterpret_cast<__m256i*>(feats),
++                               pp_idx_epi16(_mm256_set1_epi16(aId), pids));
++            for (int k = 0; k < n; ++k)
++                push(i, feats[k]);
+         }
+ #else
+         const Color aCol = (pawnsB & a) ? BLACK : WHITE;
+@@ -111,34 +111,27 @@ static void append_indices_impl(Color perspective,
+         for (usize i = 0; i < N; ++i)
+             aId[i] = make_pawn_id(Color(aCol ^ perspective ^ i), Square(u8(a) ^ orientation[i]));
+ 
+-        auto push = [&](Square to, Color pairedColor) {
++        const auto pair = [&](Square to, Color pairedColor) {
+             for (usize i = 0; i < N; ++i)
+-            {
+-                const IndexType bId   = make_pawn_id(Color(pairedColor ^ perspective ^ i),
+-                                                     Square(u8(to) ^ orientation[i]));
+-                const IndexType index = pp_idx(aId[i], bId);
+-                if (prefetchBase)
+-                    prefetch_row(prefetchBase, index, prefetchStride);
+-                out[i]->push_back(index);
+-            }
++                push(i, pp_idx(aId[i], make_pawn_id(Color(pairedColor ^ perspective ^ i),
++                                                    Square(u8(to) ^ orientation[i]))));
+         };
+ 
+         for (Bitboard pb = pawnsB & partners; pb;)
+-            push(pop_lsb(pb), BLACK);
++            pair(pop_lsb(pb), BLACK);
+         for (Bitboard pw = pawnsW & partners; pw;)
+-            push(pop_lsb(pw), WHITE);
++            pair(pop_lsb(pw), WHITE);
+ #endif
+     }
+ }
+ 
+ template<usize N>
+-static void append_changed_indices_impl(Color perspective,
+-                                        const Square (&ksq)[N],
+-                                        const PP_3Wide::DiffType& diff,
+-                                        PP_3Wide::IndexList* const (&removed)[N],
+-                                        PP_3Wide::IndexList* const (&added)[N],
+-                                        const ThreatWeightType* prefetchBase,
+-                                        IndexType               prefetchStride) {
++static void list_changed_rows_impl(Color perspective,
++                                   const Square (&ksq)[N],
++                                   const PP_3Wide::DiffType& diff,
++                                   const ThreatWeightType*   weights,
++                                   RowLists* const (&lists)[N],
++                                   bool takeBack) {
+     const Bitboard whiteBefore = diff.before[WHITE];
+     const Bitboard blackBefore = diff.before[BLACK];
+     const Bitboard whiteAfter  = diff.after[WHITE];
+@@ -147,44 +140,45 @@ static void append_changed_indices_impl(Color perspective,
+     if (whiteBefore == whiteAfter && blackBefore == blackAfter)
+         return;
+ 
+-    append_indices_impl<N>(perspective, ksq,
+-                           (whiteAfter & ~whiteBefore) | (blackAfter & ~blackBefore), whiteAfter,
+-                           blackAfter, added, prefetchBase, prefetchStride);
+-    append_indices_impl<N>(perspective, ksq,
+-                           (whiteBefore & ~whiteAfter) | (blackBefore & ~blackAfter), whiteBefore,
+-                           blackBefore, removed, prefetchBase, prefetchStride);
++    for_each_pair<N>(perspective, ksq, (whiteAfter & ~whiteBefore) | (blackAfter & ~blackBefore),
++                     whiteAfter, blackAfter, [&](usize i, IndexType index) {
++                         lists[i]->push(RowLists::fetched_row(weights, index), !takeBack);
++                     });
++    for_each_pair<N>(perspective, ksq, (whiteBefore & ~whiteAfter) | (blackBefore & ~blackAfter),
++                     whiteBefore, blackBefore, [&](usize i, IndexType index) {
++                         lists[i]->push(RowLists::fetched_row(weights, index), takeBack);
++                     });
+ }
+ 
+-void PP_3Wide::append_active_indices(Color perspective, const Position& pos, IndexList& active) {
++void PP_3Wide::list_active_rows(Color                   perspective,
++                                const Position&         pos,
++                                const ThreatWeightType* weights,
++                                RowLists&               lists) {
+     const Bitboard white = pos.pieces(WHITE, PAWN);
+     const Bitboard black = pos.pieces(BLACK, PAWN);
+-    append_indices_impl<1>(perspective, {pos.square<KING>(perspective)}, white | black, white,
+-                           black, {&active}, nullptr, 0);
++
++    for_each_pair<1>(
++      perspective, {pos.square<KING>(perspective)}, white | black, white, black,
++      [&](usize, IndexType index) { lists.push(RowLists::row(weights, index), true); });
+ }
+ 
+-void PP_3Wide::append_changed_indices(Color                   perspective,
+-                                      Square                  ksq,
+-                                      const DiffType&         diff,
+-                                      IndexList&              removed,
+-                                      IndexList&              added,
+-                                      const ThreatWeightType* prefetchBase,
+-                                      IndexType               prefetchStride) {
+-    append_changed_indices_impl<1>(perspective, {ksq}, diff, {&removed}, {&added}, prefetchBase,
+-                                   prefetchStride);
++void PP_3Wide::list_changed_rows(Color                   perspective,
++                                 Square                  ksq,
++                                 const DiffType&         diff,
++                                 const ThreatWeightType* weights,
++                                 RowLists&               lists,
++                                 bool                    takeBack) {
++    list_changed_rows_impl<1>(perspective, {ksq}, diff, weights, {&lists}, takeBack);
+ }
+ 
+-void PP_3Wide::append_changed_indices_both(Square                  white_ksq,
+-                                           Square                  black_ksq,
+-                                           const DiffType&         diff,
+-                                           IndexList&              white_removed,
+-                                           IndexList&              white_added,
+-                                           IndexList&              black_removed,
+-                                           IndexList&              black_added,
+-                                           const ThreatWeightType* prefetchBase,
+-                                           IndexType               prefetchStride) {
+-    append_changed_indices_impl<2>(WHITE, {white_ksq, black_ksq}, diff,
+-                                   {&white_removed, &black_removed}, {&white_added, &black_added},
+-                                   prefetchBase, prefetchStride);
++void PP_3Wide::list_changed_rows_both(Square                  white_ksq,
++                                      Square                  black_ksq,
++                                      const DiffType&         diff,
++                                      const ThreatWeightType* weights,
++                                      RowLists&               white_lists,
++                                      RowLists&               black_lists) {
++    list_changed_rows_impl<2>(WHITE, {white_ksq, black_ksq}, diff, weights,
++                              {&white_lists, &black_lists}, false);
+ }
+ 
+ }  // namespace Stockfish::Eval::NNUE::Features
+diff --git a/src/nnue/features/pp_3wide.h b/src/nnue/features/pp_3wide.h
+index 007a197e3..44a4c5537 100644
+--- a/src/nnue/features/pp_3wide.h
++++ b/src/nnue/features/pp_3wide.h
+@@ -39,28 +39,27 @@ class PP_3Wide {
+     // Pawn pair feature indices are concatenated to threats, so this must equal ThreatFeatureSet::Dimensions;
+     // see nnue_feature_transformer.h
+     static constexpr IndexType IndexBase = 59808;
+-    using IndexList                      = ValueList<u16, 256>;
+     using DiffType                       = DirtyPawnPairs;
+ 
+-    static void append_active_indices(Color perspective, const Position& pos, IndexList& active);
++    // As in FullThreats
++    static void list_active_rows(Color                   perspective,
++                                 const Position&         pos,
++                                 const ThreatWeightType* weights,
++                                 RowLists&               lists);
+ 
+-    static void append_changed_indices(Color                   perspective,
+-                                       Square                  ksq,
+-                                       const DiffType&         diff,
+-                                       IndexList&              removed,
+-                                       IndexList&              added,
+-                                       const ThreatWeightType* prefetchBase   = nullptr,
+-                                       IndexType               prefetchStride = 0);
++    static void list_changed_rows(Color                   perspective,
++                                  Square                  ksq,
++                                  const DiffType&         diff,
++                                  const ThreatWeightType* weights,
++                                  RowLists&               lists,
++                                  bool                    takeBack);
+ 
+-    static void append_changed_indices_both(Square                  white_ksq,
+-                                            Square                  black_ksq,
+-                                            const DiffType&         diff,
+-                                            IndexList&              white_removed,
+-                                            IndexList&              white_added,
+-                                            IndexList&              black_removed,
+-                                            IndexList&              black_added,
+-                                            const ThreatWeightType* prefetchBase   = nullptr,
+-                                            IndexType               prefetchStride = 0);
++    static void list_changed_rows_both(Square                  white_ksq,
++                                       Square                  black_ksq,
++                                       const DiffType&         diff,
++                                       const ThreatWeightType* weights,
++                                       RowLists&               white_lists,
++                                       RowLists&               black_lists);
+ };
+ 
+ }  // namespace Stockfish::Eval::NNUE::Features
+diff --git a/src/nnue/layers/affine_transform_sparse_input.h b/src/nnue/layers/affine_transform_sparse_input.h
+index 509724497..df67ce3db 100644
+--- a/src/nnue/layers/affine_transform_sparse_input.h
++++ b/src/nnue/layers/affine_transform_sparse_input.h
+@@ -113,11 +113,84 @@ class AffineTransformSparseInput {
+         return h;
+     }
+ 
++#if defined(USE_SUMS_OF_FOUR)
++    // Without a dot product instruction, maddubs makes 16-bit sums of two products, and madd has to
++    // multiply them by one to widen them to 32 bits, which costs as much as the products. So the
++    // sums of four chunks are added up in 16 bits first and widened together.
++    //
++    // A 16-bit lane then holds eight products of an unsigned input and a weight of -128 to 127. If
++    // these eight inputs add up to 255 at most, the products can't add up to more than 255 * 128,
++    // which fits, whatever the weights are. So no network has to be checked when it is loaded, but
++    // the inputs are: with larger sums this returns false, and the layer is done chunk by chunk.
++    sf_always_inline bool propagate_by_fours(const InputType*       input,
++                                             OutputType*            output,
++                                             const NNZInfo<InDims>& nnzInfo) const {
++        constexpr IndexType NumRegs = OutputDimensions / 8;
++
++        const __m256i ones      = _mm256_set1_epi16(1);
++        const __m256i swapBytes = _mm256_set1_epi32(0x02030001);
++
++        const i8* weights_cp = weights;
++        // GCC would add the offset of the weights in the layer to every index
++        SIMD::opt_barrier(weights_cp);
++
++        __m256i acc[NumRegs];
++        UNROLLED_FOR (IndexType k = 0; k < NumRegs; ++k)
++            acc[k] = reinterpret_cast<const __m256i*>(biases)[k];
++
++        __m256i         tooLarge = _mm256_setzero_si256();
++        const u8* const end      = nnzInfo.nnz + nnzInfo.count;
++        for (const u8* group = nnzInfo.nnz; group < end; group += 4)
++        {
++            __m256i        in[4];
++            const __m256i* col[4];
++            UNROLLED_FOR (IndexType j = 0; j < 4; ++j)
++            {
++                const usize i = group[j];
++                in[j]         = _mm256_set1_epi32(load_as<i32>(input + i * ChunkSize));
++                // First the input, so that the index can become the address of the weights in place
++                SIMD::opt_barrier(in[j]);
++                col[j] =
++                  reinterpret_cast<const __m256i*>(&weights_cp[i * OutputDimensions * ChunkSize]);
++            }
++            // One register for each address. An index in every load costs Intel CPUs a micro-op.
++            UNROLLED_FOR (IndexType j = 0; j < 4; ++j)
++                SIMD::opt_barrier(col[j]);
++
++            // Each byte becomes the sum of four inputs, or 255 if that is less, and the average with
++            // the other byte of its lane is 128 or more if all eight inputs add up to 255 or more.
++            // All 32-bit parts are equal, as each chunk is repeated in its register.
++            const __m256i sums =
++              _mm256_adds_epu8(_mm256_adds_epu8(in[0], in[1]), _mm256_adds_epu8(in[2], in[3]));
++            const __m256i averages = _mm256_avg_epu8(sums, _mm256_shuffle_epi8(sums, swapBytes));
++            tooLarge               = _mm256_or_si256(tooLarge, averages);
++
++            UNROLLED_FOR (IndexType k = 0; k < NumRegs; ++k)
++            {
++                __m256i products = _mm256_maddubs_epi16(in[0], col[0][k]);
++                UNROLLED_FOR (IndexType j = 1; j < 4; ++j)
++                    products = _mm256_add_epi16(products, _mm256_maddubs_epi16(in[j], col[j][k]));
++                acc[k] = _mm256_add_epi32(acc[k], _mm256_madd_epi16(products, ones));
++            }
++        }
++
++        UNROLLED_FOR (IndexType k = 0; k < NumRegs; ++k)
++            reinterpret_cast<__m256i*>(output)[k] = acc[k];
++
++        return !_mm256_movemask_epi8(tooLarge);  // the highest bit of every byte
++    }
++#endif
++
+     // Forward propagation
+     void propagate(const InputType*                        input,
+                    OutputType*                             output,
+                    [[maybe_unused]] const NNZInfo<InDims>& nnzInfo) const {
+ 
++#if defined(USE_SUMS_OF_FOUR)
++        if (propagate_by_fours(input, output, nnzInfo))
++            return;
++#endif
++
+ #if (defined(USE_SSSE3) || defined(USE_LSX) || defined(USE_LASX) || (USE_NEON >= 8))
+     #if defined(USE_AVX512)
+         using invec_t  = __m512i;
+@@ -199,7 +272,7 @@ class AffineTransformSparseInput {
+         // convince GCC to not do weird pointer arithmetic in the following loops
+         const i8* weights_cp = weights;
+ 
+-    #if defined(USE_AVX512)
++    #if defined(USE_AVX512) || defined(USE_SUMS_OF_FOUR)
+         const auto* start = nnzInfo.nnz;
+         const auto* end   = nnzInfo.nnz + nnzInfo.count;
+ 
+@@ -262,11 +335,7 @@ class AffineTransformSparseInput {
+             #endif
+         #endif
+ 
+-        // GCC also folds the AVX2 block offsets into the per-bit index,
+-        // costing two extra adds for every nonzero input chunk.
+-        #if defined(FIX_GCC15_MISOPTIMIZATION) \
+-          || (defined(USE_AVX2) && !defined(USE_AVXVNNI) && defined(__GNUC__) \
+-              && !defined(__clang__))
++        #ifdef FIX_GCC15_MISOPTIMIZATION
+             asm("" : "+r"(base_addr), "+r"(weights_base));  // opt barrier
+         #endif
+ 
+diff --git a/src/nnue/network.cpp b/src/nnue/network.cpp
+index eb339a2ad..694bc22f7 100644
+--- a/src/nnue/network.cpp
++++ b/src/nnue/network.cpp
+@@ -21,6 +21,7 @@
+ #include <cstdlib>
+ #include <fstream>
+ #include <iostream>
++#include <new>
+ #include <optional>
+ #include <string>
+ #include <vector>
+@@ -34,6 +35,7 @@
+ #include "../misc.h"
+ #include "../position.h"
+ #include "../types.h"
++#include "nnue_accumulator.h"
+ #include "nnue_architecture.h"
+ #include "nnue_common.h"
+ #include "nnue_misc.h"
+@@ -141,13 +143,10 @@ Value Network::evaluate(const Position&    pos,
+                         AccumulatorStack&  accumulatorStack,
+                         AccumulatorCaches& cache) const {
+ 
+-    constexpr u64 alignment = CacheLineSize;
+-
+-    alignas(alignment) TransformedFeatureType transformedFeatures[FeatureTransformer::BufferSize];
++    auto& [transformedFeatures, nnzInfo] = accumulatorStack.transformed;
+ 
+-    ASSERT_ALIGNED(transformedFeatures, alignment);
+-
+-    NNZInfo<L1> nnzInfo;
++    static_assert(sizeof(transformedFeatures) == FeatureTransformer::BufferSize);
++    new (&nnzInfo) NNZInfo<L1>;  // resets the count, the lists are written anew anyway
+ 
+     const int bucket = layer_stack(pos);
+ 
+diff --git a/src/nnue/nnue_accumulator.cpp b/src/nnue/nnue_accumulator.cpp
+index 36208a313..3bb4ecab8 100644
+--- a/src/nnue/nnue_accumulator.cpp
++++ b/src/nnue/nnue_accumulator.cpp
+@@ -22,7 +22,6 @@
+ #include <array>
+ #include <cassert>
+ #include <new>
+-#include <type_traits>  // IWYU pragma: keep
+ 
+ #include "../bitboard.h"
+ #include "../misc.h"
+@@ -257,18 +256,6 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
+ 
+ sf_always_inline void increment_index(IndexType& j) { j += __riscv_vsetvl_e16m8(Dimensions - j); }
+ 
+-template<int sign>
+-sf_always_inline Tile apply(IndexType j, Tile acc, const i16* data) {
+-    static_assert(sign == +1 || sign == -1);
+-    usize      vl       = __riscv_vsetvl_e16m8(Dimensions - j);
+-    vint16m8_t data_vec = __riscv_vle16_v_i16m8(data, vl);
+-    if constexpr (sign == +1)
+-        acc = __riscv_vadd_vv_i16m8(acc, data_vec, vl);
+-    else
+-        acc = __riscv_vsub_vv_i16m8(acc, data_vec, vl);
+-    return acc;
+-}
+-
+ template<int sign>
+ sf_always_inline Tile apply_feature_single(IndexType j, Tile acc, const i8* data) {
+     static_assert(sign == +1 || sign == -1);
+@@ -341,38 +328,12 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
+ 
+ sf_always_inline void increment_index(IndexType& j) { j += Tiling::TileHeight; }
+ 
+-template<int sign>
+-sf_always_inline Tile apply([[maybe_unused]] IndexType j, Tile acc, const i16* data) {
+-    const auto* column = reinterpret_cast<const vec_t*>(data);
+-    UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; ++k)
+-        if constexpr (sign == +1)
+-            acc[k] = vec_add_16(acc[k], column[k]);
+-        else
+-            acc[k] = vec_sub_16(acc[k], column[k]);
+-    return acc;
+-}
+-
+-// The tile loops below walk all changed weight rows together, one tile at a time,
+-// and the hardware prefetcher doesn't keep up with that many rows. Prefetch the
+-// next tile of a row while its current tile is being added. On a row's last tile
+-// this hits the next row, which is harmless since prefetches never fault. Rows of
+-// only two tiles (AVX-512) get no lead time from this and are faster without it,
+-// and so are AMD Zen 1/2, which only get builds without pext.
+-    #if defined(USE_PEXT)
+-sf_always_inline void prefetch_next_tile(const i8* data) {
+-    if constexpr (Dimensions / Tiling::TileHeight > 2)
+-        for (IndexType k = 0; k < Tiling::TileHeight; k += CacheLineSize)
+-            prefetch(data + Tiling::TileHeight + k);
+-}
+-    #else
+-[[maybe_unused]] void prefetch_next_tile(const i8*) {}
+-    #endif
+-
++    #if !defined(USE_PAIRED_WIDENING_ADD)
+ template<int sign>
+ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile acc, const i8* data) {
+     static_assert(sign == +1 || sign == -1);
+     [[maybe_unused]] auto* column = reinterpret_cast<const vec_i8_t*>(data);
+-    #ifdef USE_NEON
++        #ifdef USE_NEON
+     UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
+     {
+         if constexpr (sign == +1)
+@@ -386,7 +347,7 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
+             acc[k + 1] = vsubw_high_s8(acc[k + 1], column[k / 2]);
+         }
+     }
+-    #elif defined(USE_LSX) && !defined(USE_LASX)
++        #elif defined(USE_LSX) && !defined(USE_LASX)
+     UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
+     {
+         if constexpr (sign == +1)
+@@ -402,23 +363,16 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
+             acc[k + 1]           = vec_sub_16(acc[k + 1], __lsx_vexth_h_b(weight));
+         }
+     }
+-    #elif defined(USE_PAIRED_WIDENING_ADD) \
+-      || (defined(USE_SSE2) && !defined(__wasm__) && !defined(__VSX__))
++        #elif defined(USE_SSE2) && !defined(__wasm__) && !defined(__VSX__)
+     static_assert(Tiling::NumRegs % 2 == 0);
+-    prefetch_next_tile(data);
+     const vec_t zero = vec_zero();
+     UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
+     {
+-        const vec_t weight = vec_load(reinterpret_cast<const vec_t*>(data) + k / 2);
+-        #if defined(USE_PAIRED_WIDENING_ADD)
+-        const vec_t lo = vec_srai_16(vec_unpacklo_8(zero, weight), 8);
+-        const vec_t hi = vec_srai_16(vec_unpackhi_8(zero, weight), 8);
+-        #else
+         // Plain SSE2: one compare gives the sign bytes for both halves
+-        const vec_t signs = _mm_cmpgt_epi8(zero, weight);
+-        const vec_t lo    = vec_unpacklo_8(weight, signs);
+-        const vec_t hi    = vec_unpackhi_8(weight, signs);
+-        #endif
++        const vec_t weight = vec_load(reinterpret_cast<const vec_t*>(data) + k / 2);
++        const vec_t signs  = _mm_cmpgt_epi8(zero, weight);
++        const vec_t lo     = vec_unpacklo_8(weight, signs);
++        const vec_t hi     = vec_unpackhi_8(weight, signs);
+         if constexpr (sign == +1)
+         {
+             acc[k]     = vec_add_16(acc[k], lo);
+@@ -430,65 +384,13 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
+             acc[k + 1] = vec_sub_16(acc[k + 1], hi);
+         }
+     }
+-    #else
++        #else
+     UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; ++k)
+         if constexpr (sign == +1)
+             acc[k] = vec_add_16(acc[k], vec_convert_8_16(column[k]));
+         else
+             acc[k] = vec_sub_16(acc[k], vec_convert_8_16(column[k]));
+-    #endif
+-    return acc;
+-}
+-
+-    #if defined(USE_PAIRED_WIDENING_ADD)
+-
+-template<int sign>
+-sf_always_inline Tile apply_feature_pair(Tile acc, const i8* data0, const i8* data1) {
+-    static_assert(sign == +1 || sign == -1);
+-    static_assert(Tiling::NumRegs % 2 == 0);
+-    prefetch_next_tile(data0);
+-    prefetch_next_tile(data1);
+-    const vec_t ones = vec_set_8(1);
+-    UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
+-    {
+-        const vec_t w0 = vec_load(reinterpret_cast<const vec_t*>(data0) + k / 2);
+-        const vec_t w1 = vec_load(reinterpret_cast<const vec_t*>(data1) + k / 2);
+-        const vec_t lo = vec_maddubs_16(ones, vec_unpacklo_8(w0, w1));
+-        const vec_t hi = vec_maddubs_16(ones, vec_unpackhi_8(w0, w1));
+-        if constexpr (sign == +1)
+-        {
+-            acc[k]     = vec_add_16(acc[k], lo);
+-            acc[k + 1] = vec_add_16(acc[k + 1], hi);
+-        }
+-        else
+-        {
+-            acc[k]     = vec_sub_16(acc[k], lo);
+-            acc[k + 1] = vec_sub_16(acc[k + 1], hi);
+-        }
+-    }
+-    return acc;
+-}
+-
+-// acc += add - sub in one maddubs per half. Bias both rows to u8 so maddubs' unsigned
+-// operand is valid; the bias cancels and |add - sub| <= 255 can't saturate.
+-sf_always_inline Tile apply_feature_diff(Tile acc, const i8* add, const i8* sub) {
+-    static_assert(Tiling::NumRegs % 2 == 0);
+-    prefetch_next_tile(add);
+-    prefetch_next_tile(sub);
+-    const vec_t bias  = vec_set_8(-128);
+-    const vec_t signs = vec_set_16(-255);  // i8 pairs (+1, -1)
+-        #if defined(__clang__)
+-            #pragma clang loop unroll(full)
+-        #elif defined(__GNUC__)
+-            #pragma GCC unroll(Tiling::NumRegs / 2)
+         #endif
+-    for (IndexType k = 0; k < Tiling::NumRegs; k += 2)
+-    {
+-        const vec_t ua = vec_xor(vec_load(reinterpret_cast<const vec_t*>(add) + k / 2), bias);
+-        const vec_t us = vec_xor(vec_load(reinterpret_cast<const vec_t*>(sub) + k / 2), bias);
+-        acc[k]         = vec_add_16(acc[k], vec_maddubs_16(vec_unpacklo_8(ua, us), signs));
+-        acc[k + 1]     = vec_add_16(acc[k + 1], vec_maddubs_16(vec_unpackhi_8(ua, us), signs));
+-    }
+     return acc;
+ }
+ 
+@@ -496,196 +398,132 @@ sf_always_inline Tile apply_feature_diff(Tile acc, const i8* add, const i8* sub)
+ 
+ #endif
+ 
+-// The weight-table base already includes the tile offset.
+-template<int sign>
+-sf_always_inline Tile
+-apply_features(IndexType j, Tile acc, const u16* indices, int count, const i8* weights) {
+-    static_assert(sign == +1 || sign == -1);
+-    int i = 0;
++constexpr int MaxRows = RowLists::MaxRows;
++
++static_assert(MaxRows
++              == PSQFeatureSet::MaxActiveDimensions + ThreatFeatureSet::MaxActiveDimensions);
++static_assert(RowLists::RowSize == Dimensions);
++
+ #if defined(USE_PAIRED_WIDENING_ADD)
+-    for (; i + 1 < count; i += 2)
+-        acc = apply_feature_pair<sign>(acc, &weights[usize(indices[i]) * Dimensions],
+-                                       &weights[usize(indices[i + 1]) * Dimensions]);
+-#endif
+-    for (; i < count; ++i)
+-        acc = apply_feature_single<sign>(j, acc, &weights[usize(indices[i]) * Dimensions]);
++
++// The signs of row i and row i + 1 are at MaxRows - removed + i, where removed is the number of rows
++// to subtract, which come first. One byte for each, and both twice: then the load alone spreads
++// them over a vector.
++alignas(CacheLineSize) constexpr auto RowSigns = [] {
++    std::array<i32, 2 * MaxRows + 1> signs{};
++    for (int i = 0; i < int(signs.size()); ++i)
++        signs[i] = i + 1 < MaxRows ? -1 : i < MaxRows ? 0x01FF01FF : 0x01010101;
++    return signs;
++}();
++
++// Weights of zero, stored like all others. Makes the number of rows even.
++alignas(CacheLineSize) constexpr auto ZeroRow = [] {
++    std::array<i8, Dimensions> row{};
++    for (auto& weight : row)
++        weight = -128;
++    return row;
++}();
++
++// Adds two rows with their signs, one unpack and one maddubs for each half. maddubs wants one
++// unsigned operand, so the weights are stored with an offset of 128.
++sf_always_inline Tile apply_row_pair(Tile acc, const i8* row0, const i8* row1, vec_t signs) {
++    static_assert(Tiling::NumRegs % 2 == 0);
++    UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
++    {
++        vec_t w0 = vec_load(reinterpret_cast<const vec_t*>(row0) + k / 2);
++        vec_t w1 = vec_load(reinterpret_cast<const vec_t*>(row1) + k / 2);
++    #if defined(__GNUC__)
++        // Both are used twice, and GCC before version 14 would load one of them again
++        asm("" : "+v"(w0), "+v"(w1));
++    #endif
++        acc[k]     = vec_add_16(acc[k], vec_maddubs_16(vec_unpacklo_8(w0, w1), signs));
++        acc[k + 1] = vec_add_16(acc[k + 1], vec_maddubs_16(vec_unpackhi_8(w0, w1), signs));
++    }
+     return acc;
+ }
+ 
+-// Applies one sign's psq and threat/pp rows. With paired widening, an odd row is held back
+-// in `odd` so it can be combined with the other sign's odd row.
+-template<int sign, typename PsqRows>
+-sf_always_inline Tile apply_features_but_odd(IndexType                 j,
+-                                             Tile                      acc,
+-                                             const PsqRows&            psq,
+-                                             const u16*                thr,
+-                                             int                       thrCount,
+-                                             const FeatureTransformer& ft,
+-                                             const WeightType*         psqBase,
+-                                             const i8*&                odd) {
+-    const auto* thrWeights = &ft.threatAndPpWeights[j];
+-    const int   psqCount   = int(psq.size());
+-    const auto  psqRow     = [&](int i) {
+-        if constexpr (std::is_same_v<PsqRows, PSQFeatureSet::IndexList>)
+-            return &psqBase[usize(psq[i]) * Dimensions + j];
+-        else
+-            return psq[i] + j;
+-    };
+-    odd   = nullptr;
+-    int i = 0;
+-#if defined(USE_PAIRED_WIDENING_ADD)
+-    for (; i + 1 < psqCount; i += 2)
+-        acc = apply_feature_pair<sign>(acc, psqRow(i), psqRow(i + 1));
++// Adds count rows to a tile. The hardware prefetcher doesn't keep up with that many rows, so the
++// next tile of each of them can be requested meanwhile.
++template<bool PrefetchNext>
++sf_always_inline void update_tile(IndexType        j,
++                                  const i16*       from,
++                                  i16*             to,
++                                  const i8* const* rows,
++                                  const i32*       signs,
++                                  int              count,
++                                  vec_t            offset) {
++    Tile acc = load_tile(j, from);
++    UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; ++k)
++        acc[k] = vec_add_16(acc[k], offset);
+ 
+-    // Pair the odd psq row with the first threat/pp row of the same sign, if any.
+-    if (i < psqCount)
++    usize tile = j;
++    for (int i = 0; i < count; i += 2)
+     {
+-        if (thrCount == 0)
+-        {
+-            odd = psqRow(i);
+-            return acc;
+-        }
+-        acc = apply_feature_pair<sign>(acc, psqRow(i), &thrWeights[usize(thr[0]) * Dimensions]);
+-        ++thr;
+-        --thrCount;
++        if constexpr (PrefetchNext)
++            for (const i8* row : {rows[i], rows[i + 1]})
++                for (IndexType k = 0; k < Tiling::TileHeight; k += CacheLineSize)
++                    prefetch(row + j + Tiling::TileHeight + k);
++
++    #if defined(__GNUC__)
++        // Or GCC keeps the address of every vector of the tile in a register of its own
++        asm("" : "+r"(tile));
++    #endif
++        acc = apply_row_pair(acc, rows[i] + tile, rows[i + 1] + tile, vec_broadcast_32(signs[i]));
+     }
+ 
+-    if (thrCount % 2 != 0)
+-        odd = &thrWeights[usize(thr[--thrCount]) * Dimensions];
+-#else
+-    for (; i < psqCount; ++i)
+-        acc = apply_feature_single<sign>(j, acc, psqRow(i));
+-#endif
+-    return apply_features<sign>(j, acc, thr, thrCount, thrWeights);
++    store_tile(j, to, acc);
+ }
+ 
+-sf_always_inline Tile apply_odd_features(IndexType j,
+-                                         Tile      acc,
+-                                         const i8* removed,
+-                                         const i8* added) {
+-#if defined(USE_PAIRED_WIDENING_ADD)
+-    if (removed && added)
+-        return apply_feature_diff(acc, added, removed);
+ #endif
+-    if (removed)
+-        acc = apply_feature_single<-1>(j, acc, removed);
+-    if (added)
+-        acc = apply_feature_single<+1>(j, acc, added);
+-    return acc;
+-}
+ 
+-sf_always_inline Tile apply_psq_features(IndexType                       j,
+-                                         Tile                            acc,
+-                                         const PSQFeatureSet::IndexList& removed,
+-                                         const PSQFeatureSet::IndexList& added,
+-                                         const FeatureTransformer&       ft,
+-                                         const WeightType*               psqWeights) {
+-    const i8 *oddRemoved, *oddAdded;
+-    acc = apply_features_but_odd<-1>(j, acc, removed, nullptr, 0, ft, psqWeights, oddRemoved);
+-    acc = apply_features_but_odd<+1>(j, acc, added, nullptr, 0, ft, psqWeights, oddAdded);
+-    return apply_odd_features(j, acc, oddRemoved, oddAdded);
+-}
++// All changes of accumulators go through this one function: its code is large, and there is
++// nothing to gain from copies for the different kinds of updates, which would push each other and
++// the rest of the search out of the instruction cache.
++sf_never_inline void update_accumulator(const i16* from, i16* to, RowLists& lists) {
++    // First the rows to subtract, then those to add
++    const i8** rows    = lists.removed;
++    const int  removed = int(&lists.rows[MaxRows] - rows);
++    int        count   = int(lists.added - rows);
+ 
+-template<int sign>
+-sf_always_inline Tile apply_threat_features(IndexType                          j,
+-                                            Tile                               acc,
+-                                            const ThreatFeatureSet::IndexList& list,
+-                                            const FeatureTransformer&          ft) {
+-    return apply_features<sign>(j, acc, list.begin(), list.ssize(), &ft.threatAndPpWeights[j]);
+-}
++#if defined(USE_PAIRED_WIDENING_ADD)
++    // Used if the number of rows is odd
++    rows[count] = ZeroRow.data();
++    count += count & 1;
+ 
+-template<typename PsqRemoved, typename PsqAdded>
+-sf_always_inline Tile apply_combined_features(IndexType                          j,
+-                                              Tile                               acc,
+-                                              const PsqRemoved&                  psqRemoved,
+-                                              const ThreatFeatureSet::IndexList& thrRemoved,
+-                                              const PsqAdded&                    psqAdded,
+-                                              const ThreatFeatureSet::IndexList& thrAdded,
+-                                              const FeatureTransformer&          ft,
+-                                              const WeightType*                  psqBase) {
+-    const i8 *oddRemoved, *oddAdded;
+-    acc = apply_features_but_odd<-1>(j, acc, psqRemoved, thrRemoved.begin(), thrRemoved.ssize(), ft,
+-                                     psqBase, oddRemoved);
+-    acc = apply_features_but_odd<+1>(j, acc, psqAdded, thrAdded.begin(), thrAdded.ssize(), ft,
+-                                     psqBase, oddAdded);
+-    return apply_odd_features(j, acc, oddRemoved, oddAdded);
+-}
++    const i32* signs = &RowSigns[MaxRows - removed];
+ 
+-template<int RemovedCount, int AddedCount>
+-void apply_combined(Color                              perspective,
+-                    const FeatureTransformer&          featureTransformer,
+-                    const AccumulatorState&            from,
+-                    AccumulatorState&                  to,
+-                    const PSQFeatureSet::IndexList&    psqAdded,
+-                    const PSQFeatureSet::IndexList&    psqRemoved,
+-                    const ThreatFeatureSet::IndexList& thrAdded,
+-                    const ThreatFeatureSet::IndexList& thrRemoved,
+-                    const WeightType*                  psqWeights) {
+-
+-    static_assert(RemovedCount == 1 || RemovedCount == 2);
+-    static_assert(AddedCount == 1 || AddedCount == 2);
+-
+-    const auto& fromAcc = from.accumulation[perspective];
+-    auto&       toAcc   = to.accumulation[perspective];
+-
+-    std::array<const i8*, RemovedCount> removedWeights;
+-    std::array<const i8*, AddedCount>   addedWeights;
+-    for (int i = 0; i < RemovedCount; ++i)
+-        removedWeights[i] = &psqWeights[usize(psqRemoved[i]) * Dimensions];
+-    for (int i = 0; i < AddedCount; ++i)
+-        addedWeights[i] = &psqWeights[usize(psqAdded[i]) * Dimensions];
++    // Takes back what the offsets of 128 of all rows add up to
++    const vec_t offset = vec_set_16(i16(128 * (2 * removed - count)));
+ 
++    // Behind the last tile lies another row, and lines of it in the cache would only be in the way.
++    // Rows of only two tiles (AVX-512) get no lead time from prefetches and are faster without.
++    IndexType j = 0;
++    #if defined(USE_AVX2)
++    if constexpr (Dimensions / Tiling::TileHeight > 2)
++        for (; j < Dimensions - Tiling::TileHeight; increment_index(j))
++            update_tile<true>(j, from, to, rows, signs, count, offset);
++    #endif
++    for (; j < Dimensions; increment_index(j))
++        update_tile<false>(j, from, to, rows, signs, count, offset);
++#else
+     for (IndexType j = 0; j < Dimensions; increment_index(j))
+     {
+-        Tile acc = load_tile(j, fromAcc.data());
++        Tile acc = load_tile(j, from);
+ 
+-        acc = apply_combined_features(j, acc, removedWeights, thrRemoved, addedWeights, thrAdded,
+-                                      featureTransformer, psqWeights);
++        for (int i = 0; i < removed; ++i)
++            acc = apply_feature_single<-1>(j, acc, rows[i] + j);
++        for (int i = removed; i < count; ++i)
++            acc = apply_feature_single<+1>(j, acc, rows[i] + j);
+ 
+-        store_tile(j, toAcc.data(), acc);
+-    }
+-}
+-
+-void apply_combined(Color                              perspective,
+-                    const FeatureTransformer&          featureTransformer,
+-                    const AccumulatorState&            from,
+-                    AccumulatorState&                  to,
+-                    const PSQFeatureSet::IndexList&    psqAdded,
+-                    const PSQFeatureSet::IndexList&    psqRemoved,
+-                    const ThreatFeatureSet::IndexList& thrAdded,
+-                    const ThreatFeatureSet::IndexList& thrRemoved,
+-                    const WeightType*                  psqWeights) {
+-    assert(psqRemoved.size() == 1 || psqRemoved.size() == 2);
+-    assert(psqAdded.size() == 1 || psqAdded.size() == 2);
+-
+-    // Dispatch once; feature counts and row addresses stay fixed across tiles.
+-    if (psqRemoved.size() == 1)
+-    {
+-        if (psqAdded.size() == 1)
+-            apply_combined<1, 1>(perspective, featureTransformer, from, to, psqAdded, psqRemoved,
+-                                 thrAdded, thrRemoved, psqWeights);
+-        else
+-            apply_combined<1, 2>(perspective, featureTransformer, from, to, psqAdded, psqRemoved,
+-                                 thrAdded, thrRemoved, psqWeights);
+-    }
+-    else
+-    {
+-        if (psqAdded.size() == 1)
+-            apply_combined<2, 1>(perspective, featureTransformer, from, to, psqAdded, psqRemoved,
+-                                 thrAdded, thrRemoved, psqWeights);
+-        else
+-            apply_combined<2, 2>(perspective, featureTransformer, from, to, psqAdded, psqRemoved,
+-                                 thrAdded, thrRemoved, psqWeights);
++        store_tile(j, to, acc);
+     }
++#endif
+ }
+ 
+-sf_always_inline void prefetch_psq_rows(const WeightType*               psqWeights,
+-                                        const PSQFeatureSet::IndexList& removed,
+-                                        const PSQFeatureSet::IndexList& added) {
+-    for (const auto index : removed)
+-        prefetch_row(psqWeights, index, Dimensions);
+-    for (const auto index : added)
+-        prefetch_row(psqWeights, index, Dimensions);
++// acc += added - removed
++void exchange_psq(i16* acc, const i16* removed, const i16* added) {
++    for (IndexType j = 0; j < Dimensions; ++j)
++        acc[j] = i16(acc[j] + added[j] - removed[j]);
+ }
+ 
+ template<bool Forward>
+@@ -699,44 +537,20 @@ void update_accumulator_incremental(Color                     perspective,
+     assert(computed.computed[perspective]);
+     assert(!target_state.computed[perspective]);
+ 
+-    // The size must be enough to contain the largest possible update.
+-    // That might depend on the feature set and generally relies on the
+-    // feature set's update cost calculation to be correct and never allow
+-    // updates with more added/removed features than MaxActiveDimensions.
+-    PSQFeatureSet::IndexList    psqRemoved, psqAdded;
+-    ThreatFeatureSet::IndexList thrRemoved, thrAdded;
+-
+-    const auto& dirtyPiece     = Forward ? target_state.dirtyPiece : computed.dirtyPiece;
+-    const auto& dirtyThreats   = Forward ? target_state.dirtyThreats : computed.dirtyThreats;
+-    const auto& dirtyPawnPairs = Forward ? target_state.dirtyPawnPairs : computed.dirtyPawnPairs;
+-
+-    const auto* psqWeights = featureTransformer.psq_weights(psqBlock);
++    const Dirties& dirties    = Forward ? target_state : computed;
++    const auto*    psqWeights = featureTransformer.psq_weights(psqBlock);
++    const auto*    thrWeights = featureTransformer.threatAndPpWeights.data();
+ 
+-    // Used solely for prefetching
+-    const auto* threatPpBase = &featureTransformer.threatAndPpWeights[0];
+-    IndexType   pfStride     = FeatureTransformer::OutputDimensions;
+-
+-    if constexpr (Forward)
+-    {
+-        PSQFeatureSet::append_changed_indices(perspective, ksq, dirtyPiece, psqRemoved, psqAdded);
+-        prefetch_psq_rows(psqWeights, psqRemoved, psqAdded);
+-        ThreatFeatureSet::append_changed_indices(perspective, ksq, dirtyThreats, thrRemoved,
+-                                                 thrAdded, threatPpBase, pfStride);
+-        PairFeatureSet::append_changed_indices(perspective, ksq, dirtyPawnPairs, thrRemoved,
+-                                               thrAdded, threatPpBase, pfStride);
+-    }
+-    else
+-    {
+-        PSQFeatureSet::append_changed_indices(perspective, ksq, dirtyPiece, psqAdded, psqRemoved);
+-        prefetch_psq_rows(psqWeights, psqRemoved, psqAdded);
+-        ThreatFeatureSet::append_changed_indices(perspective, ksq, dirtyThreats, thrAdded,
+-                                                 thrRemoved, threatPpBase, pfStride);
+-        PairFeatureSet::append_changed_indices(perspective, ksq, dirtyPawnPairs, thrAdded,
+-                                               thrRemoved, threatPpBase, pfStride);
+-    }
++    RowLists lists;
++    PSQFeatureSet::list_changed_rows(perspective, ksq, dirties.dirtyPiece, psqWeights, lists,
++                                     !Forward);
++    ThreatFeatureSet::list_changed_rows(perspective, ksq, dirties.dirtyThreats, thrWeights, lists,
++                                        !Forward);
++    PairFeatureSet::list_changed_rows(perspective, ksq, dirties.dirtyPawnPairs, thrWeights, lists,
++                                      !Forward);
+ 
+-    apply_combined(perspective, featureTransformer, computed, target_state, psqAdded, psqRemoved,
+-                   thrAdded, thrRemoved, psqWeights);
++    update_accumulator(computed.accumulation[perspective].data(),
++                       target_state.accumulation[perspective].data(), lists);
+ 
+     target_state.computed[perspective] = true;
+ }
+@@ -754,32 +568,22 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
+     assert(!target_state.computed[WHITE]);
+     assert(!target_state.computed[BLACK]);
+ 
+-    PSQFeatureSet::IndexList    psq_removed[COLOR_NB], psq_added[COLOR_NB];
+-    ThreatFeatureSet::IndexList thr_removed[COLOR_NB], thr_added[COLOR_NB];
+-
+-    const auto* white_psq_weights = featureTransformer.psq_weights(whiteBlock);
+-    const auto* black_psq_weights = featureTransformer.psq_weights(blackBlock);
+-    const auto* threat_pp_base    = &featureTransformer.threatAndPpWeights[0];
+-    const auto  pf_stride         = FeatureTransformer::OutputDimensions;
+-
+-    PSQFeatureSet::append_changed_indices(WHITE, white_ksq, target_state.dirtyPiece,
+-                                          psq_removed[WHITE], psq_added[WHITE]);
+-    PSQFeatureSet::append_changed_indices(BLACK, black_ksq, target_state.dirtyPiece,
+-                                          psq_removed[BLACK], psq_added[BLACK]);
+-    prefetch_psq_rows(white_psq_weights, psq_removed[WHITE], psq_added[WHITE]);
+-    prefetch_psq_rows(black_psq_weights, psq_removed[BLACK], psq_added[BLACK]);
+-
+-    ThreatFeatureSet::append_changed_indices_both(
+-      white_ksq, black_ksq, target_state.dirtyThreats, thr_removed[WHITE], thr_added[WHITE],
+-      thr_removed[BLACK], thr_added[BLACK], threat_pp_base, pf_stride);
+-    PairFeatureSet::append_changed_indices_both(
+-      white_ksq, black_ksq, target_state.dirtyPawnPairs, thr_removed[WHITE], thr_added[WHITE],
+-      thr_removed[BLACK], thr_added[BLACK], threat_pp_base, pf_stride);
+-
+-    apply_combined(WHITE, featureTransformer, computed, target_state, psq_added[WHITE],
+-                   psq_removed[WHITE], thr_added[WHITE], thr_removed[WHITE], white_psq_weights);
+-    apply_combined(BLACK, featureTransformer, computed, target_state, psq_added[BLACK],
+-                   psq_removed[BLACK], thr_added[BLACK], thr_removed[BLACK], black_psq_weights);
++    const auto* thrWeights = featureTransformer.threatAndPpWeights.data();
++    RowLists    white, black;
++
++    PSQFeatureSet::list_changed_rows(WHITE, white_ksq, target_state.dirtyPiece,
++                                     featureTransformer.psq_weights(whiteBlock), white, false);
++    PSQFeatureSet::list_changed_rows(BLACK, black_ksq, target_state.dirtyPiece,
++                                     featureTransformer.psq_weights(blackBlock), black, false);
++    ThreatFeatureSet::list_changed_rows_both(white_ksq, black_ksq, target_state.dirtyThreats,
++                                             thrWeights, white, black);
++    PairFeatureSet::list_changed_rows_both(white_ksq, black_ksq, target_state.dirtyPawnPairs,
++                                           thrWeights, white, black);
++
++    update_accumulator(computed.accumulation[WHITE].data(), target_state.accumulation[WHITE].data(),
++                       white);
++    update_accumulator(computed.accumulation[BLACK].data(), target_state.accumulation[BLACK].data(),
++                       black);
+ 
+     target_state.computed[WHITE] = true;
+     target_state.computed[BLACK] = true;
+@@ -888,38 +692,53 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
+ #endif
+ }
+ 
+-// Append the PSQ feature indices that differ between two piece arrays, given
+-// the bitboards of the pieces present before and after the change.
+-sf_always_inline void append_changed_psq_indices(Color                               perspective,
+-                                                 Square                              ksq,
+-                                                 const std::array<Piece, SQUARE_NB>& oldPieces,
+-                                                 Bitboard                            oldBB,
+-                                                 const std::array<Piece, SQUARE_NB>& newPieces,
+-                                                 Bitboard                            newBB,
+-                                                 PSQFeatureSet::IndexList&           removed,
+-                                                 PSQFeatureSet::IndexList&           added) {
+-    const Bitboard changedBB = get_changed_pieces(oldPieces, newPieces);
+-    const Bitboard removedBB = changedBB & oldBB;
+-    const Bitboard addedBB   = changedBB & newBB;
++// Brings an entry of the cache up to date with a board
++void update_cache_entry(AccumulatorCaches::Entry&           entry,
++                        Color                               perspective,
++                        Square                              ksq,
++                        const std::array<Piece, SQUARE_NB>& pieces,
++                        Bitboard                            pieceBB,
++                        const WeightType*                   weights) {
++    const Bitboard changedBB = get_changed_pieces(entry.pieces, pieces);
++    if (!changedBB)
++        return;
++
++    const Bitboard removedBB = changedBB & entry.pieceBB;
++    const Bitboard addedBB   = changedBB & pieceBB;
++    RowLists       lists;
+ 
+ #if defined(USE_AVX512ICL)
+-    PSQFeatureSet::write_indices(oldPieces, newPieces, removedBB, addedBB, perspective, ksq,
++    PSQFeatureSet::IndexList removed, added;
++    PSQFeatureSet::write_indices(entry.pieces, pieces, removedBB, addedBB, perspective, ksq,
+                                  removed, added);
++
++    for (const auto index : removed)
++        lists.push(RowLists::fetched_row(weights, index), false);
++    for (const auto index : added)
++        lists.push(RowLists::fetched_row(weights, index), true);
+ #else
+-    Bitboard r = removedBB;
+-    while (r)
++    const auto push = [&](Square sq, Piece pc, bool add) {
++        const auto index = PSQFeatureSet::make_index(perspective, sq, pc, ksq);
++        lists.push(RowLists::fetched_row(weights, index), add);
++    };
++
++    for (Bitboard r = removedBB; r;)
+     {
+         const Square sq = pop_lsb(r);
+-        removed.push_back(PSQFeatureSet::make_index(perspective, sq, oldPieces[sq], ksq));
++        push(sq, entry.pieces[sq], false);
+     }
+ 
+-    Bitboard a = addedBB;
+-    while (a)
++    for (Bitboard a = addedBB; a;)
+     {
+         const Square sq = pop_lsb(a);
+-        added.push_back(PSQFeatureSet::make_index(perspective, sq, newPieces[sq], ksq));
++        push(sq, pieces[sq], true);
+     }
+ #endif
++
++    update_accumulator(entry.accumulation.data(), entry.accumulation.data(), lists);
++
++    entry.pieces  = pieces;
++    entry.pieceBB = pieceBB;
+ }
+ 
+ void undo_dirty_piece(const DirtyPiece&             dirtyPiece,
+@@ -955,37 +774,21 @@ void update_accumulator_refresh_cache(Color                     perspective,
+                                       AccumulatorState&         accumulator,
+                                       AccumulatorCaches&        cache) {
+ 
+-    const int                psqBlock   = PSQFeatureSet::block(pos, perspective);
+-    const Square             ksq        = pos.square<KING>(perspective);
+-    auto&                    entry      = cache[psqBlock][ksq][perspective];
+-    const auto*              psqWeights = featureTransformer.psq_weights(psqBlock);
+-    PSQFeatureSet::IndexList removed, added;
++    const int    psqBlock   = PSQFeatureSet::block(pos, perspective);
++    const Square ksq        = pos.square<KING>(perspective);
++    auto&        entry      = cache[psqBlock][ksq][perspective];
++    const auto*  thrWeights = featureTransformer.threatAndPpWeights.data();
+ 
+-    append_changed_psq_indices(perspective, ksq, entry.pieces, entry.pieceBB, pos.piece_array(),
+-                               pos.pieces(), removed, added);
+-    prefetch_psq_rows(psqWeights, removed, added);
++    update_cache_entry(entry, perspective, ksq, pos.piece_array(), pos.pieces(),
++                       featureTransformer.psq_weights(psqBlock));
+ 
+-    entry.pieceBB = pos.pieces();
+-    entry.pieces  = pos.piece_array();
+-
+-    ThreatFeatureSet::IndexList active;
+-    ThreatFeatureSet::append_active_indices(perspective, pos, active);
+-    PairFeatureSet::append_active_indices(perspective, pos, active);
++    RowLists lists;
++    ThreatFeatureSet::list_active_rows(perspective, pos, thrWeights, lists);
++    PairFeatureSet::list_active_rows(perspective, pos, thrWeights, lists);
++    update_accumulator(entry.accumulation.data(), accumulator.accumulation[perspective].data(),
++                       lists);
+ 
+     accumulator.computed[perspective] = true;
+-
+-    for (IndexType j = 0; j < Dimensions; increment_index(j))
+-    {
+-        Tile acc = load_tile(j, entry.accumulation.data());
+-
+-        acc = apply_psq_features(j, acc, removed, added, featureTransformer, psqWeights);
+-
+-        store_tile(j, &entry.accumulation[0], acc);
+-
+-        acc = apply_threat_features<+1>(j, acc, active, featureTransformer);
+-
+-        store_tile(j, accumulator.accumulation[perspective].data(), acc);
+-    }
+ }
+ 
+ }
+@@ -1037,71 +840,29 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
+     Bitboard previousPieceBB = pieceBB;
+     undo_dirty_piece(dirtyPiece, previousPieces, previousPieceBB);
+ 
+-    auto&       oldEntry      = cache[oldBlock][oldKsq][perspective];
+-    auto&       newEntry      = cache[psqBlock][ksq][perspective];
+-    const auto* oldPsqWeights = featureTransformer.psq_weights(oldBlock);
+-    const auto* psqWeights    = featureTransformer.psq_weights(psqBlock);
+-
+-    // "Remove" means we need to remove them from the cache entry,
+-    // "Add" means add them to the entry to get the accumulator we want
+-    PSQFeatureSet::IndexList oldRemove, oldAdd, newRemove, newAdd;
+-
+-    append_changed_psq_indices(perspective, oldKsq, oldEntry.pieces, oldEntry.pieceBB,
+-                               previousPieces, previousPieceBB, oldRemove, oldAdd);
+-    append_changed_psq_indices(perspective, ksq, newEntry.pieces, newEntry.pieceBB, pieces, pieceBB,
+-                               newRemove, newAdd);
+-    prefetch_psq_rows(oldPsqWeights, oldRemove, oldAdd);
+-    prefetch_psq_rows(psqWeights, newRemove, newAdd);
+-
+-    if (oldRemove.size() + oldAdd.size() > 0)
+-    {
+-        for (IndexType j = 0; j < Dimensions; increment_index(j))
+-        {
+-            Tile acc = load_tile(j, oldEntry.accumulation.data());
+-
+-            acc = apply_psq_features(j, acc, oldRemove, oldAdd, featureTransformer, oldPsqWeights);
+-
+-            store_tile(j, oldEntry.accumulation.data(), acc);
+-        }
+-
+-        oldEntry.pieces  = previousPieces;
+-        oldEntry.pieceBB = previousPieceBB;
+-    }
+-
+-    ThreatFeatureSet::IndexList thrRemoved, thrAdded;  // also contain pp indices
+-    const auto*                 threatPpBase = &featureTransformer.threatAndPpWeights[0];
+-    IndexType                   pfStride     = FeatureTransformer::OutputDimensions;
+-    ThreatFeatureSet::append_changed_indices(perspective, ksq, target.dirtyThreats, thrRemoved,
+-                                             thrAdded, threatPpBase, pfStride);
+-    PairFeatureSet::append_changed_indices(perspective, ksq, target.dirtyPawnPairs, thrRemoved,
+-                                           thrAdded, threatPpBase, pfStride);
+-
+-    const auto& fromAcc = accumulators[idx - 1].accumulation[perspective];
+-    auto&       toAcc   = target.accumulation[perspective];
+-
+-    for (IndexType j = 0; j < Dimensions; increment_index(j))
+-    {
+-        Tile acc = load_tile(j, newEntry.accumulation.data());
+-
+-        acc = apply_psq_features(j, acc, newRemove, newAdd, featureTransformer, psqWeights);
+-
+-        store_tile(j, newEntry.accumulation.data(), acc);
+-
+-        // adding the old accumulator adds (most of) the threats and pp weights that we need
+-        acc = apply<+1>(j, acc, &fromAcc[j]);
+-        // But we have added a whole bunch of psq weights for the wrong king bucket or
+-        // block which we need to remove
+-        // by removing the cached psq accumulation for the old king position and block
+-        acc = apply<-1>(j, acc, &oldEntry.accumulation[j]);
+-
+-        acc = apply_threat_features<-1>(j, acc, thrRemoved, featureTransformer);
+-        acc = apply_threat_features<+1>(j, acc, thrAdded, featureTransformer);
+-
+-        store_tile(j, toAcc.data(), acc);
+-    }
+-
+-    newEntry.pieces  = pieces;
+-    newEntry.pieceBB = pieceBB;
++    auto& oldEntry = cache[oldBlock][oldKsq][perspective];
++    auto& newEntry = cache[psqBlock][ksq][perspective];
++
++    update_cache_entry(oldEntry, perspective, oldKsq, previousPieces, previousPieceBB,
++                       featureTransformer.psq_weights(oldBlock));
++    update_cache_entry(newEntry, perspective, ksq, pieces, pieceBB,
++                       featureTransformer.psq_weights(psqBlock));
++
++    // Changing the threats and pp features of the old accumulator gives all the threats and pp
++    // weights that we need
++    const auto* thrWeights = featureTransformer.threatAndPpWeights.data();
++    auto&       toAcc      = target.accumulation[perspective];
++
++    RowLists lists;
++    ThreatFeatureSet::list_changed_rows(perspective, ksq, target.dirtyThreats, thrWeights, lists,
++                                        false);
++    PairFeatureSet::list_changed_rows(perspective, ksq, target.dirtyPawnPairs, thrWeights, lists,
++                                      false);
++    update_accumulator(accumulators[idx - 1].accumulation[perspective].data(), toAcc.data(), lists);
++
++    // But it has a whole bunch of psq weights for the wrong king bucket or block, which we need to
++    // replace, with the help of the cached psq accumulations of both
++    exchange_psq(toAcc.data(), oldEntry.accumulation.data(), newEntry.accumulation.data());
+ 
+     target.computed[perspective] = true;
+ 
+diff --git a/src/nnue/nnue_accumulator.h b/src/nnue/nnue_accumulator.h
+index b255cb40b..7f5531cf5 100644
+--- a/src/nnue/nnue_accumulator.h
++++ b/src/nnue/nnue_accumulator.h
+@@ -29,6 +29,7 @@
+ #include "../misc.h"
+ #include "nnue_architecture.h"
+ #include "nnue_common.h"
++#include "nnz_helper.h"
+ 
+ namespace Stockfish {
+ class Position;
+@@ -107,6 +108,13 @@ class AccumulatorStack {
+                   // Silence spurious warning on GCC 10
+                   [[maybe_unused]] AccumulatorCaches& cache) noexcept;
+ 
++    // The output of the feature transformer, only for the evaluation in progress. On the call stack
++    // it would lie in other cache lines at every depth of the search.
++    struct {
++        alignas(CacheLineSize) TransformedFeatureType features[L1];
++        NNZInfo<L1> nnzInfo;
++    } transformed;
++
+    private:
+     [[nodiscard]] AccumulatorState& mut_latest() noexcept;
+ 
+diff --git a/src/nnue/nnue_common.h b/src/nnue/nnue_common.h
+index 88115b03f..74ed9bb5b 100644
+--- a/src/nnue/nnue_common.h
++++ b/src/nnue/nnue_common.h
+@@ -93,16 +93,6 @@ constexpr usize MaxSimdWidth = 32;
+ // Type of input feature after conversion
+ using TransformedFeatureType = u8;
+ 
+-// Start loading a row of feature weights as soon as its index is known. The rows are
+-// spread over tables that don't fit in the caches, so the hardware prefetcher can't
+-// predict where a row starts, but it follows once the first lines are requested.
+-inline void prefetch_row(const i8* weights, IndexType index, IndexType rowSize) {
+-    // The index can be out of range, so don't form a pointer into the array
+-    const auto row = reinterpret_cast<std::uintptr_t>(weights) + std::uintptr_t(index) * rowSize;
+-    for (usize line = 0; line < 4; ++line)
+-        prefetch(reinterpret_cast<const void*>(row + line * CacheLineSize));
+-}
+-
+ // Round n up to be a multiple of base
+ template<typename IntType>
+ constexpr IntType ceil_to_multiple(IntType n, IntType base) {
+@@ -147,6 +137,56 @@ inline void read_little_endian(std::istream& stream, IntType* out, usize count)
+ }
+ 
+ 
++// The rows of weights that an update of an accumulator subtracts and adds. Both lists begin in the
++// middle and grow outwards, so that in the end they lie side by side, whatever their sizes are.
++struct RowLists {
++    // Of each kind: 32 pieces, and 256 threats and pawn pairs. With the material that
++    // Position::set() allows, a refresh has at most 232 of the latter:
++    // 80 + 8 * (16 - P) + 2 * P + P * (P - 1) / 2, for P <= 16 pawns.
++    // An update has at most 96 threats and 120 pairs.
++    static constexpr int   MaxRows = 32 + 256;
++    static constexpr usize RowSize = 1024;
++
++    const i8** removed = rows + MaxRows;  // the row listed last
++    const i8** added   = rows + MaxRows;  // behind the row listed last
++    const i8*  rows[2 * MaxRows + 1];
++
++    // Points into itself, so there are no copies
++    RowLists()                = default;
++    RowLists(const RowLists&) = delete;
++
++    // Lists a row to add or to subtract, if it is a valid one. There are no branches, as they
++    // would be hard to predict: the row is written to both ends, and one of them moves on or none.
++    void push(const i8* row, bool add, bool valid = true) {
++        removed[-1] = row;
++        *added      = row;
++        removed -= valid & !add;
++        added += valid & add;
++    }
++
++    // The index can be out of range, so don't form a pointer into the array
++    static const i8* row(const i8* weights, usize index) {
++        return reinterpret_cast<const i8*>(reinterpret_cast<std::uintptr_t>(weights)
++                                           + index * RowSize);
++    }
++
++    // The same, and starts loading the row. The rows are spread over tables that don't fit in the
++    // caches, so the hardware prefetcher can't predict where a row starts, but it follows once
++    // the first lines are requested. An update walks all of its rows side by side, so these lines
++    // are what it waits for. With AVX2 two of them are faster than four.
++    static const i8* fetched_row(const i8* weights, usize index) {
++#if defined(USE_AVX2)
++        constexpr usize FetchedLines = 2;
++#else
++        constexpr usize FetchedLines = 4;
++#endif
++        const i8* r = row(weights, index);
++        for (usize line = 0; line < FetchedLines; ++line)
++            prefetch(r + line * CacheLineSize);
++        return r;
++    }
++};
++
+ }  // namespace Stockfish::Eval::NNUE
+ 
+ #endif  // #ifndef NNUE_COMMON_H_INCLUDED
+diff --git a/src/nnue/nnue_feature_transformer.h b/src/nnue/nnue_feature_transformer.h
+index b8c064745..dab4e4cd5 100644
+--- a/src/nnue/nnue_feature_transformer.h
++++ b/src/nnue/nnue_feature_transformer.h
+@@ -137,10 +137,16 @@ class FeatureTransformer {
+         permute<16, PackusEpi16Order>(biases);
+ 
+         // With USE_PAIRED_WIDENING_ADD the unpack step is the inverse of the packus
+-        // step, so we don't need to permute the weights at all
++        // step, so we don't need to permute the weights at all. But maddubs wants
++        // unsigned weights: store them with an offset of 128.
+ #if !defined(USE_PAIRED_WIDENING_ADD)
+         permute<8, PackusEpi16Order>(weights);
+         permute<8, PackusEpi16Order>(threatAndPpWeights);
++#else
++        for (auto& weight : weights)
++            weight ^= -128;
++        for (auto& weight : threatAndPpWeights)
++            weight ^= -128;
+ #endif
+     }
+ 
+diff --git a/src/nnue/nnz_helper.h b/src/nnue/nnz_helper.h
+index bb5d309d9..2f3e654db 100644
+--- a/src/nnue/nnz_helper.h
++++ b/src/nnue/nnz_helper.h
+@@ -19,11 +19,20 @@
+ #ifndef NNZ_HELPER_H_INCLUDED
+ #define NNZ_HELPER_H_INCLUDED
+ 
++#include <array>
++#include <cstring>
+ #include <utility>
+ 
++#include "../bitboard.h"
+ #include "nnue_common.h"
+ #include "simd.h"
+ 
++// Without dot product instructions the sparse layer takes four chunks at a time and needs a list
++// of them. See AffineTransformSparseInput::propagate_by_fours().
++#if defined(USE_AVX2) && !defined(USE_AVX512) && !defined(USE_VNNI)
++    #define USE_SUMS_OF_FOUR
++#endif
++
+ namespace Stockfish::Eval::NNUE {
+ 
+ template<usize Dimensions>
+@@ -107,6 +116,69 @@ struct NNZInfo {
+ #elif defined(USE_RVV)
+     usize count = 0;
+     u16   nnz[Dimensions];  // indices of non-zero chunks
++#elif defined(USE_SUMS_OF_FOUR)
++    static_assert(Dimensions / 4 <= 256);
++
++    // Indices of non-zero chunks in ascending order. Eight are written at a time, whatever their
++    // number is.
++    u8       nnz[Dimensions / 4 + 8];
++    unsigned count = 0;
++
++    // The positions of the bits of a byte, from the lowest one on
++    alignas(64) static constexpr auto BitPositions = []() {
++        std::array<u64, 256> positions{};
++        for (usize bits = 0; bits < 256; ++bits)
++            for (usize bit = 0, n = 0; bit < 8; ++bit)
++                if (bits >> bit & 1)
++                    positions[bits] |= u64(bit) << (8 * n++);
++        return positions;
++    }();
++
++    struct NNZCursor {
++        static constexpr u64 AllBytes = 0x0101010101010101ULL;
++
++        NNZInfo& info;
++        u8*      out;
++        u64      base;  // index of the first chunk of the next vector, in every byte
++
++        NNZCursor(NNZInfo& info_, bool perspective) :
++            info(info_),
++            out(info.nnz + info.count),
++            base(perspective * Dimensions / 8 * AllBytes) {}
++
++        void record2(SIMD::vec_t neurons1, SIMD::vec_t neurons2) {
++            record(neurons1);
++            record(neurons2);
++        }
++
++        sf_always_inline void record(SIMD::vec_t neurons) {
++            const unsigned bits    = vec_nnz(neurons);
++            const u64      indices = BitPositions[bits] + base;
++
++            std::memcpy(out, &indices, sizeof(indices));
++            out += popcount(bits);
++            base += 8 * AllBytes;
++        }
++
++        ~NNZCursor() {
++            info.count = unsigned(out - info.nnz);
++
++            // The list is read in groups of four. The first index that is missing in it, the one of
++            // a chunk of zeros, fills up the last group. Behind the end of the list may be anything:
++            // an index that stands there at its own place is not in the list either, so its chunk is
++            // zero, too.
++            for (usize i = 0; i < Dimensions / 4; i += 8)
++                if (const u64 gaps =
++                      load_as<u64>(info.nnz + i) ^ (0x0706050403020100ULL + i * AllBytes))
++                {
++                    const u64 indices = (i + lsb(gaps) / 8) * AllBytes;
++                    std::memcpy(out, &indices, sizeof(indices));
++                    break;
++                }
++        }
++    };
++
++    NNZCursor make_cursor(bool perspective) { return {*this, perspective}; }
+ #else
+     // Each 8-bit chunk
+     alignas(8) u8 bitset[(Dimensions + 31) / 32];
+diff --git a/src/nnue/simd.h b/src/nnue/simd.h
+index 16ed4be06..22bbb0684 100644
+--- a/src/nnue/simd.h
++++ b/src/nnue/simd.h
+@@ -46,18 +46,34 @@
+ 
+ #endif
+ 
++#include <type_traits>
++
+ #include "../types.h"
+ #include "nnue_common.h"
+ 
+ namespace Stockfish::Eval::NNUE::SIMD {
+ 
++// An empty asm statement that might change the value: the compiler has to have it in a register
++// here, and can't trace it back to where it came from. Without this, compilers undo what the code
++// does on purpose, like computing an address once or loading a vector once for two uses. Only for
++// x86, on ARM the compilers do better without it.
++template<typename T>
++sf_always_inline void opt_barrier([[maybe_unused]] T& value) {
++#if defined(__GNUC__) && defined(USE_SSE2) && !defined(__wasm__)
++    if constexpr (std::is_pointer_v<T>)
++        asm("" : "+r"(value));
++    else
++        asm("" : "+v"(value));
++#endif
++}
++
+ #if defined(USE_AVX2)
+     #define USE_PAIR_ACTIVATIONS
+ #endif
+ 
+ // On x86 with SSSE3 or better, two int8 weight rows can be widened and summed
+ // into int16 lanes with one unpack + one maddubs (against a vector of ones)
+-// instead of one sign-extension per row. See apply_feature_pair() in
++// instead of one sign-extension per row. See apply_row_pair() in
+ // nnue_accumulator.cpp and FeatureTransformer::permute_weights().
+ // Not used on wasm: emscripten emulates maddubs with several instructions.
+ #if defined(USE_SSSE3) && !defined(__wasm__)
+@@ -83,14 +99,12 @@ using vec_i8_t = __m256i;
+     #define vec_max_16(a, b) _mm512_max_epi16(a, b)
+     #define vec_min_16(a, b) _mm512_min_epi16(a, b)
+     #define vec_slli_16(a, b) _mm512_slli_epi16(a, b)
+-    #define vec_srai_16(a, b) _mm512_srai_epi16(a, b)
+     // Inverse permuted at load time
+     #define vec_packus_16(a, b) _mm512_packus_epi16(a, b)
+-    #define vec_set_8(a) _mm512_set1_epi8(a)
+     #define vec_unpacklo_8(a, b) _mm512_unpacklo_epi8(a, b)
+     #define vec_unpackhi_8(a, b) _mm512_unpackhi_epi8(a, b)
+     #define vec_maddubs_16(a, b) _mm512_maddubs_epi16(a, b)
+-    #define vec_xor(a, b) _mm512_xor_si512(a, b)
++    #define vec_broadcast_32(a) _mm512_set1_epi32(a)
+ 
+     #define vec_nnz(a) _mm512_cmpgt_epi32_mask(a, _mm512_setzero_si512())
+ 
+@@ -111,14 +125,12 @@ using vec_i8_t = __m128i;
+     #define vec_max_16(a, b) _mm256_max_epi16(a, b)
+     #define vec_min_16(a, b) _mm256_min_epi16(a, b)
+     #define vec_slli_16(a, b) _mm256_slli_epi16(a, b)
+-    #define vec_srai_16(a, b) _mm256_srai_epi16(a, b)
+     // Inverse permuted at load time
+     #define vec_packus_16(a, b) _mm256_packus_epi16(a, b)
+-    #define vec_set_8(a) _mm256_set1_epi8(a)
+     #define vec_unpacklo_8(a, b) _mm256_unpacklo_epi8(a, b)
+     #define vec_unpackhi_8(a, b) _mm256_unpackhi_epi8(a, b)
+     #define vec_maddubs_16(a, b) _mm256_maddubs_epi16(a, b)
+-    #define vec_xor(a, b) _mm256_xor_si256(a, b)
++    #define vec_broadcast_32(a) _mm256_set1_epi32(a)
+ 
+     #define vec_nnz(a) \
+         _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(a, _mm256_setzero_si256())))
+@@ -139,15 +151,13 @@ using vec_i8_t = u64;
+     #define vec_max_16(a, b) _mm_max_epi16(a, b)
+     #define vec_min_16(a, b) _mm_min_epi16(a, b)
+     #define vec_slli_16(a, b) _mm_slli_epi16(a, b)
+-    #define vec_srai_16(a, b) _mm_srai_epi16(a, b)
+     #define vec_packus_16(a, b) _mm_packus_epi16(a, b)
+-    #define vec_set_8(a) _mm_set1_epi8(a)
+     #define vec_unpacklo_8(a, b) _mm_unpacklo_epi8(a, b)
+     #define vec_unpackhi_8(a, b) _mm_unpackhi_epi8(a, b)
+-    #define vec_xor(a, b) _mm_xor_si128(a, b)
+ 
+     #ifdef USE_SSSE3
+         #define vec_maddubs_16(a, b) _mm_maddubs_epi16(a, b)
++        #define vec_broadcast_32(a) _mm_set1_epi32(a)
+         #define vec_nnz(a) \
+             _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(a, _mm_setzero_si128())))
+     #endif
+diff --git a/src/search.cpp b/src/search.cpp
+index bdcedff6c..8580aa3d7 100644
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -383,7 +383,7 @@ void Search::Worker::start_searching() {
+     if (!limits.depth && !skill.enabled())
+         bestThread = threads.get_best_thread()->worker.get();
+ 
+-    main_manager()->bestPreviousScore        = bestThread->rootMoves[0].score;
++    main_manager()->iterValue.fill(bestThread->rootMoves[0].score);
+     main_manager()->bestPreviousAverageScore = bestThread->rootMoves[0].averageScore;
+ 
+     if (bestThread->rootMoves[0].pv.size() == 1
+@@ -438,14 +438,6 @@ bool Search::Worker::iterative_deepening() {
+ 
+     ss->pv = &pv;
+ 
+-    if (mainThread)
+-    {
+-        if (mainThread->bestPreviousScore == VALUE_INFINITE)
+-            mainThread->iterValue.fill(VALUE_ZERO);
+-        else
+-            mainThread->iterValue.fill(mainThread->bestPreviousScore);
+-    }
+-
+     usize multiPV = usize(options["MultiPV"]);
+     Skill skill(options["Skill Level"], options["UCI_LimitStrength"] ? int(options["UCI_Elo"]) : 0);
+ 
+@@ -2192,7 +2184,7 @@ void SearchManager::clear() {
+     bestPreviousAverageScore = VALUE_INFINITE;
+     previousTimeReduction    = 0.85;
+ 
+-    bestPreviousScore  = VALUE_INFINITE;
++    iterValue.fill(VALUE_ZERO);
+     originalTimeAdjust = -1;
+     tm.clear();
+ }
+diff --git a/src/search.h b/src/search.h
+index 1e4580f4b..00d125f7b 100644
+--- a/src/search.h
++++ b/src/search.h
+@@ -29,7 +29,6 @@
+ #include <string>
+ #include <string_view>
+ #include <vector>
+-#include <cstring>
+ 
+ #include "history.h"
+ #include "misc.h"
+@@ -65,47 +64,20 @@ struct RootPVMoves: public std::vector<Move> {
+     RootPVMoves() { reserve(MAX_PLY); }
+ };
+ 
+-struct PVMoves {
+-    Move  moves[MAX_PLY + 1];
+-    usize length = 0;
+-
+-    Move*       begin() { return moves; }
+-    const Move* begin() const { return moves; }
+-    Move*       end() { return moves + length; }
+-    const Move* end() const { return moves + length; }
+-
+-    Move&       operator[](usize index) { return moves[index]; }
+-    const Move& operator[](usize index) const { return moves[index]; }
+-
+-    bool  empty() const { return length == 0; }
+-    usize size() const { return length; }
+-
+-    void clear() { length = 0; }
+-
+-    void push_back(Move move) {
+-        assert(length < MAX_PLY + 1);
+-        moves[length++] = move;
+-    }
+-
+-    void resize(usize newSize) {
+-        assert(newSize <= length);
+-        length = newSize;
+-    }
+-
++struct PVMoves: public ValueList<Move, MAX_PLY + 1> {
+     void update(Move move, const PVMoves* childPv) {
+-        assert(childPv == nullptr || childPv->size() <= MAX_PLY);
+-        length = childPv ? childPv->length : 0;
++        clear();
++        push_back(move);
+ 
+         if (childPv)
+-            std::memcpy(moves + 1, childPv->moves, length * sizeof(Move));
+-
+-        moves[0] = move;
+-        ++length;
++            append(childPv->begin(), childPv->end());
+     }
+ 
+     PVMoves& operator=(const RootPVMoves& rhs) {
+-        length = std::min(rhs.size(), usize(MAX_PLY));
+-        std::memcpy(moves, rhs.data(), length * sizeof(Move));
++        const usize newSize = std::min(rhs.size(), usize(MAX_PLY));
++
++        clear();
++        append(rhs.data(), rhs.data() + newSize);
+         return *this;
+     }
+ };
+@@ -309,7 +281,6 @@ class SearchManager {
+ 
+     std::array<Value, 4> iterValue;
+     double               previousTimeReduction;
+-    Value                bestPreviousScore;
+     Value                bestPreviousAverageScore;
+     bool                 stopOnPonderhit;
+ 
+diff --git a/tests/instrumented.py b/tests/instrumented.py
+index 9ef3f30b6..5a4c93f31 100644
+--- a/tests/instrumented.py
++++ b/tests/instrumented.py
+@@ -1244,33 +1244,32 @@ class TestInvalidOptions(metaclass=OrderedClassMembers):
+         self.stockfish.send_command("isready")
+         self.stockfish.equals("readyok")
+ 
+-    # Warn on bogus NUMA configs
++    # Bogus NUMA configs are critical errors
++    def _expect_critical_numa(self, value, reported=None):
++        process = Stockfish(
++            [f"setoption name NumaPolicy value {value}"], True, expect_failure=True
++        ).process
++        assert process.returncode == 1
++        assert (
++            f"CRITICAL ERROR: NumaPolicy: invalid value '{reported or value}'"
++            in process.stdout
++        )
++
+     def test_numa_garbage(self):
+-        self.stockfish.send_command("setoption name NumaPolicy value zzz")
+-        self.stockfish.expect("*NumaPolicy: invalid value 'zzz', keeping previous config.*")
++        self._expect_critical_numa("zzz")
+ 
+     # Consecutive spaces are part of the value, trailing whitespace is not
+     def test_consecutive_spaces_in_value(self):
+-        self.stockfish.send_command("setoption name NumaPolicy value a  b \t")
+-        self.stockfish.expect("*NumaPolicy: invalid value 'a  b', keeping previous config.*")
++        self._expect_critical_numa("a  b \t", "a  b")
+ 
+     def test_numa_malformed_range(self):
+-        self.stockfish.send_command("setoption name NumaPolicy value 0-")
+-        self.stockfish.expect("*NumaPolicy: invalid value '0-', keeping previous config.*")
++        self._expect_critical_numa("0-")
+ 
+     def test_numa_overflow(self):
+-        self.stockfish.send_command(
+-            "setoption name NumaPolicy value 99999999999999999999999"
+-        )
+-        self.stockfish.expect("*NumaPolicy: invalid value*keeping previous config.*")
+-        self.stockfish.send_command("isready")
+-        self.stockfish.equals("readyok")
++        self._expect_critical_numa("99999999999999999999999")
+ 
+     def test_numa_nonexistent_cpu(self):
+-        self.stockfish.send_command("setoption name NumaPolicy value 999999")
+-        self.stockfish.expect("*NumaPolicy: invalid value '999999', keeping previous config.*")
+-        self.stockfish.send_command("isready")
+-        self.stockfish.equals("readyok")
++        self._expect_critical_numa("999999")
+ 
+ 
+ class TestBenchFile(metaclass=OrderedClassMembers):
