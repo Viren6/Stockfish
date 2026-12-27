@@ -12,7 +12,7 @@ concurrency:
   group: races-${{ github.sha }}
   cancel-in-progress: false
 env:
-  COMMIT: 081a29c11188417690398143f650d58d10aa2cf4
+  COMMIT: 2ff5946d54275183b5b32224ff5ecad22d325ebd
 jobs:
   list:
     runs-on: ubuntu-latest

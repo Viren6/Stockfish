@@ -1,6 +1,11 @@
-picker_d - ubuntu-24.04
-picker_d - ubuntu-24.04
-picker_d - ubuntu-24.04
-picker_d - ubuntu-24.04
-picker_d - ubuntu-24.04-arm
-picker_d - ubuntu-24.04-arm
+small_speedups main_bdd7 ubuntu-24.04
+small_speedups main_bdd7 ubuntu-24.04
+small_speedups main_bdd7 ubuntu-24.04
+small_speedups main_bdd7 ubuntu-24.04
+small_speedups main_bdd7 ubuntu-24.04
+small_speedups main_bdd7 ubuntu-24.04
+small_speedups main_bdd7 ubuntu-24.04
+small_speedups main_bdd7 ubuntu-24.04
+small_speedups main_bdd7 ubuntu-24.04-arm
+small_speedups main_bdd7 ubuntu-24.04-arm
+small_speedups main_bdd7 macos-15
