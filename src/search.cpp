@@ -150,7 +150,10 @@ int correction_value(const Worker& w, const Position& pos, const Stack* const ss
 // Add correctionHistory value to raw staticEval and guarantee evaluation
 // does not hit the tablebase range.
 Value to_corrected_static_eval(const Value v, const int cv) {
-    return std::clamp(v + divide<131072>(cv), VALUE_TB_LOSS_IN_MAX_PLY + 1,
+    // In long searches the networks overrate the right to move a little
+    constexpr int Tempo = 10;
+
+    return std::clamp(v - Tempo + divide<131072>(cv), VALUE_TB_LOSS_IN_MAX_PLY + 1,
                       VALUE_TB_WIN_IN_MAX_PLY - 1);
 }
 
