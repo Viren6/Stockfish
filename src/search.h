@@ -106,7 +106,6 @@ struct alignas(64) Stack {
     bool                      ttHit;
     bool                      followPV;
     bool                      bestFromTheBack;
-    bool                      singular;
 };
 
 static_assert(sizeof(Stack) == 64);
