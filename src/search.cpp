@@ -1967,12 +1967,20 @@ moves_loop:  // When in check, search starts here
 
     // Step 24. Write gathered information in transposition table. Note that the
     // static evaluation is saved as it was before correction history.
+    // A result that contradicts the entry of the same node goes in two plies lower
+    const int less =
+      2
+      * (!PvNode && moveCount && depth >= 5 && !is_decisive(bestValue) && ttHit
+         && is_valid(ttData.value)
+         && (bestValue >= beta ? (ttData.bound & BOUND_UPPER) && ttData.value < beta
+                               : (ttData.bound & BOUND_LOWER) && ttData.value >= beta));
+
     if (!excludedMove && !(rootNode && pvIdx))
         ttWriter.write(posKey, value_to_tt(bestValue, ss->ply), ss->ttPv,
                        bestValue >= beta    ? BOUND_LOWER
                        : PvNode && bestMove ? BOUND_EXACT
                                             : BOUND_UPPER,
-                       moveCount != 0 ? depth : std::min(MAX_PLY - 1, depth + 6), bestMove,
+                       moveCount != 0 ? depth - less : std::min(MAX_PLY - 1, depth + 6), bestMove,
                        unadjustedStaticEval, tt.generation());
 
     // Adjust correction history if the best move is not a capture that holds its material and
