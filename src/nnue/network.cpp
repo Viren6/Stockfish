@@ -141,7 +141,9 @@ void Network::load(const fs::path& rootDirectory, fs::path evalfilePath, EvalFil
             load_external(directory, evalfilePath, evalFile);
 }
 
-int Network::layer_stack(const Position& pos) const { return layerStackIndex[pos.net_stack()]; }
+int Network::layer_stack(const Position& pos) const {
+    return layerStackIndex[2 * pos.net_stack() + bool(pos.pieces(ROOK))];
+}
 
 Value Network::evaluate(const Position&    pos,
                         AccumulatorStack&  accumulatorStack,
@@ -330,15 +332,28 @@ bool Network::read_parameters(std::istream& stream) {
         return false;
     if (hashValue != Network::hash)
         return false;
-    if (read_little_endian<u32>(stream) != LayerStackTableHash
-        || read_little_endian<u32>(stream) != RawLayerStacks)
+    if (read_little_endian<u32>(stream) != LayerStackTableHash)
         return false;
+
+    // An older network has half as many entries: the same layer stack with and without rooks
+    const IndexType entries = read_little_endian<u32>(stream);
+    if (entries != RawLayerStacks && entries != RawLayerStacks / 2)
+        return false;
+    const IndexType step = RawLayerStacks / entries;
+
     storedLayerStacks = read_little_endian<u32>(stream);
     if (storedLayerStacks == 0 || storedLayerStacks > LayerStacks)
         return false;
-    for (u16& f : layerStackFallback)
-        if ((f = read_little_endian<u16>(stream)) >= RawLayerStacks)
+    for (IndexType s = 0; s < RawLayerStacks; ++s)
+    {
+        if (s % step == 0)
+            layerStackFallback[s] = u16(step * read_little_endian<u16>(stream));
+        else
+            layerStackFallback[s] = layerStackFallback[s - 1];
+
+        if (layerStackFallback[s] >= RawLayerStacks)
             return false;
+    }
     IndexType stored = 0;
     for (IndexType s = 0; s < RawLayerStacks; ++s)
         if (layerStackFallback[s] == s)

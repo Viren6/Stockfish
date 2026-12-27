@@ -39,8 +39,8 @@ namespace Eval {
 // The nets that several threads evaluate with for a part of the time. They were trained apart
 // from the first one and from each other, so their mistakes are different ones.
 #define EvalFileDefaultName2 "nn-a143a138ca84.nnue"
-#define EvalFileDefaultName3 "nn-da2b7f996ebe.nnue"
-#define EvalFileDefaultName4 "nn-1e5ed82a2920.nnue"
+#define EvalFileDefaultName3 "nn-fea1e3cb0104.nnue"
+#define EvalFileDefaultName4 "nn-5ec368bec752.nnue"
 
 constexpr int NetCount = 4;
 
@@ -55,7 +55,7 @@ constexpr bool uses_other_nets(usize threadCount) { return threadCount >= 4; }
 // begins with the search and shows all nets within its first four slices, because many searches
 // are short.
 constexpr u64 NetSlice      = 65536;  // 0.1 s at 672,000 nodes a second, the speed of fishtest
-constexpr int NetOfSlice[8] = {0, 1, 3, 2, 2, 1, 0, 0};
+constexpr int NetOfSlice[8] = {0, 2, 1, 3, 3, 1, 2, 0};
 
 constexpr int net_at(u64 mainNodes) { return NetOfSlice[mainNodes / NetSlice % 8]; }
 

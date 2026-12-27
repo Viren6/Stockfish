@@ -46,7 +46,8 @@ constexpr IndexType L1 = 1024;
 constexpr int       L2 = 32;
 constexpr int       L3 = 32;
 
-constexpr IndexType RawLayerStacks = 192;
+// The last bit of the number of a layer stack: is there a rook on the board?
+constexpr IndexType RawLayerStacks = 384;
 constexpr IndexType LayerStacks    = RawLayerStacks;
 
 struct NetworkArchitecture {
