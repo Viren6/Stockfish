@@ -2064,7 +2064,10 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
 
         // Never assume anything about values stored in TT
         unadjustedStaticEval = is_valid(ttData.eval) ? ttData.eval : evaluate(pos);
-        ss->staticEval       = to_corrected_static_eval(unadjustedStaticEval, correctionValue);
+
+        // At the leaves the networks overrate the right to move a little
+        const Value leafEval = unadjustedStaticEval - 10;
+        ss->staticEval       = to_corrected_static_eval(leafEval, correctionValue);
 
         // ttValue can be used as a better position evaluation
         bestValue = supports_eval_adjustment(ttData, ss->staticEval) && !is_decisive(ttData.value)
