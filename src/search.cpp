@@ -2319,6 +2319,13 @@ void update_all_stats(const Position& pos,
     // A best move that came from the back of the order teaches more
     bonus += 600 * ss->bestFromTheBack;
 
+    // After a move that was no capture both lessons are an eighth larger
+    if (!pos.captured_piece())
+    {
+        bonus += bonus / 8;
+        malus += malus / 8;
+    }
+
     // Important: don't remove the cast to a 64-bit number else the multiplication
     // can overflow on 32-bit platforms which would change the bench signature
     bonus += int(bonus * u64(quietsSearched.size() + capturesSearched.size()) / 256);
