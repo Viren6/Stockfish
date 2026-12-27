@@ -1,4 +1,8 @@
-one_update before ubuntu-24.04
-one_update before ubuntu-24.04
-one_update before ubuntu-24.04
-one_update before ubuntu-24.04
+one_update parent ubuntu-24.04
+one_update parent ubuntu-24.04
+one_update parent ubuntu-24.04
+one_update parent ubuntu-24.04
+one_update parent ubuntu-24.04
+one_update parent ubuntu-24.04
+one_update parent ubuntu-24.04
+one_update parent ubuntu-24.04
