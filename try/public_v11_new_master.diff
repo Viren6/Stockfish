@@ -5177,7 +5177,7 @@ index 81c26334a..f45240eae 100644
     private:
      void initialize();
 diff --git a/src/nnue/nnue_accumulator.cpp b/src/nnue/nnue_accumulator.cpp
-index 36208a313..0bc4d477b 100644
+index 36208a313..9d1695af4 100644
 --- a/src/nnue/nnue_accumulator.cpp
 +++ b/src/nnue/nnue_accumulator.cpp
 @@ -23,6 +23,7 @@
@@ -5549,7 +5549,7 @@ index 36208a313..0bc4d477b 100644
          if constexpr (sign == +1)
          {
              acc[k]     = vec_add_16(acc[k], lo);
-@@ -430,265 +475,245 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
+@@ -430,265 +475,247 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
              acc[k + 1] = vec_sub_16(acc[k + 1], hi);
          }
      }
@@ -5691,8 +5691,10 @@ index 36208a313..0bc4d477b 100644
 +        : "r"(row), "r"(j), "i"(K * sizeof(vec_t)), "m"(whole));
 +        #endif
 +    return weights;
-+    #else
++    #elif defined(__GNUC__)
 +    return reinterpret_cast<const volatile vec_t*>(row + j)[K];
++    #else
++    return reinterpret_cast<const vec_t*>(row + j)[K];
 +    #endif
  }
  
@@ -6012,7 +6014,7 @@ index 36208a313..0bc4d477b 100644
  void update_accumulator_incremental(Color                     perspective,
                                      const FeatureTransformer& featureTransformer,
                                      const Square              ksq,
-@@ -696,93 +721,220 @@ void update_accumulator_incremental(Color                     perspective,
+@@ -696,93 +723,220 @@ void update_accumulator_incremental(Color                     perspective,
                                      AccumulatorState&         target_state,
                                      const AccumulatorState&   computed) {
  
@@ -6309,7 +6311,7 @@ index 36208a313..0bc4d477b 100644
  }
  
  Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
-@@ -888,38 +1040,54 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
+@@ -888,38 +1042,54 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
  #endif
  }
  
@@ -6385,7 +6387,7 @@ index 36208a313..0bc4d477b 100644
  }
  
  void undo_dirty_piece(const DirtyPiece&             dirtyPiece,
-@@ -955,37 +1123,21 @@ void update_accumulator_refresh_cache(Color                     perspective,
+@@ -955,37 +1125,21 @@ void update_accumulator_refresh_cache(Color                     perspective,
                                        AccumulatorState&         accumulator,
                                        AccumulatorCaches&        cache) {
  
@@ -6435,7 +6437,7 @@ index 36208a313..0bc4d477b 100644
  }
  
  }
-@@ -1014,11 +1166,11 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
+@@ -1014,11 +1168,11 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
      if (((int(oldKsq) ^ int(ksq)) & FILE_E) || (oldKsq == ksq && oldBlock == psqBlock))
          return false;
  
@@ -6449,7 +6451,7 @@ index 36208a313..0bc4d477b 100644
              return false;
  
          forward_update_incremental(perspective, oldKsq, oldBlock, featureTransformer, begin, idx);
-@@ -1030,8 +1182,8 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
+@@ -1030,8 +1184,8 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
      for (usize i = size - 1; i > idx; --i)
          undo_dirty_piece(accumulators[i].dirtyPiece, pieces, pieceBB);
  
@@ -6460,7 +6462,7 @@ index 36208a313..0bc4d477b 100644
  
      auto     previousPieces  = pieces;  // copies 64 bytes!
      Bitboard previousPieceBB = pieceBB;
-@@ -1042,68 +1194,29 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
+@@ -1042,68 +1196,29 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
      const auto* oldPsqWeights = featureTransformer.psq_weights(oldBlock);
      const auto* psqWeights    = featureTransformer.psq_weights(psqBlock);
  
@@ -7623,10 +7625,18 @@ index a1778e6ac..5707c7ba7 100644
      }
  };
 diff --git a/src/position.cpp b/src/position.cpp
-index ea0bd4f5b..5d3a3322c 100644
+index ea0bd4f5b..cf5267dfb 100644
 --- a/src/position.cpp
 +++ b/src/position.cpp
-@@ -56,7 +56,7 @@ namespace Zobrist {
+@@ -30,6 +30,7 @@
+ #include <memory>
+ #include <sstream>
+ #include <string_view>
++#include <utility>
+ 
+ #include "bitboard.h"
+ #include "history.h"
+@@ -56,7 +57,7 @@ namespace Zobrist {
  constexpr Key side = 1ULL;
  
  // No combination of ep and castling key components may cancel, so that a
@@ -7635,7 +7645,7 @@ index ea0bd4f5b..5d3a3322c 100644
  static_assert(
    [] {
        for (int a = 0; a < CASTLING_RIGHT_NB; ++a)
-@@ -73,7 +73,7 @@ static_assert(
+@@ -73,7 +74,7 @@ static_assert(
                    }
        return true;
    }(),
@@ -7644,7 +7654,7 @@ index ea0bd4f5b..5d3a3322c 100644
    "and key guarantee a unique position");
  
  // the least significant bit is reserved for the side to move
-@@ -99,28 +99,6 @@ constexpr std::string_view PieceToChar(" PNBRQK  pnbrqk");
+@@ -99,28 +100,6 @@ constexpr std::string_view PieceToChar(" PNBRQK  pnbrqk");
  static constexpr Piece Pieces[] = {W_PAWN, W_KNIGHT, W_BISHOP, W_ROOK, W_QUEEN, W_KING,
                                     B_PAWN, B_KNIGHT, B_BISHOP, B_ROOK, B_QUEEN, B_KING};
  
@@ -7673,7 +7683,7 @@ index ea0bd4f5b..5d3a3322c 100644
  }  // namespace
  
  
-@@ -557,9 +535,10 @@ void Position::set_castling_right(Color c, Square rfrom) {
+@@ -557,9 +536,10 @@ void Position::set_castling_right(Color c, Square rfrom) {
  }
  
  
@@ -7686,7 +7696,7 @@ index ea0bd4f5b..5d3a3322c 100644
  
      update_slider_blockers(WHITE);
      update_slider_blockers(BLACK);
-@@ -573,11 +552,10 @@ void Position::set_extra_bitboards() const {
+@@ -573,11 +553,10 @@ void Position::set_extra_bitboards() const {
      st->checkSquares[ROOK]   = rookAttacks;
      st->checkSquares[QUEEN]  = st->checkSquares[BISHOP] | st->checkSquares[ROOK];
      st->checkSquares[KING]   = 0;
@@ -7699,7 +7709,7 @@ index ea0bd4f5b..5d3a3322c 100644
  void Position::compute_threats() const {
  
      const Bitboard occ  = pieces() ^ pieces(sideToMove, KING);
-@@ -612,7 +590,7 @@ void Position::set_state() const {
+@@ -612,7 +591,7 @@ void Position::set_state() const {
      st->nonPawnMaterial[WHITE] = st->nonPawnMaterial[BLACK] = VALUE_ZERO;
      st->checkersBB = attackers_to(square<KING>(sideToMove)) & pieces(~sideToMove);
  
@@ -7708,7 +7718,7 @@ index ea0bd4f5b..5d3a3322c 100644
  
      for (Bitboard b = pieces(); b;)
      {
-@@ -643,7 +621,35 @@ void Position::set_state() const {
+@@ -643,7 +622,35 @@ void Position::set_state() const {
      st->key ^= Zobrist::castling[st->castlingRights];
      st->materialKey = compute_material_key();
  
@@ -7745,7 +7755,7 @@ index ea0bd4f5b..5d3a3322c 100644
  }
  
  Key Position::compute_material_key() const {
-@@ -777,6 +783,8 @@ bool Position::legal(Move m) const {
+@@ -777,6 +784,8 @@ bool Position::legal(Move m) const {
      Square to   = m.to_sq();
      Piece  pc   = moved_piece(m);
  
@@ -7754,7 +7764,7 @@ index ea0bd4f5b..5d3a3322c 100644
      // Use a slower but simpler function for uncommon cases
      if (m.type_of() != NORMAL)
          return MoveList<ALL>(*this).contains(m);
-@@ -837,11 +845,8 @@ bool Position::legal(Move m) const {
+@@ -837,11 +846,8 @@ bool Position::legal(Move m) const {
  }
  
  
@@ -7768,7 +7778,7 @@ index ea0bd4f5b..5d3a3322c 100644
  
      Square from = m.from_sq();
      Square to   = m.to_sq();
-@@ -888,7 +893,11 @@ bool Position::gives_check(Move m) const {
+@@ -888,7 +894,11 @@ bool Position::gives_check(Move m) const {
  // to a StateInfo object. The move is assumed to be legal.
  // If a pointer to the shared histories is passed, their entries for the
  // new position will be prefetched.
@@ -7781,7 +7791,7 @@ index ea0bd4f5b..5d3a3322c 100644
  
      assert(m.is_ok());
  
-@@ -900,7 +909,8 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -900,7 +910,8 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
      // ones which are going to be recalculated from scratch anyway
      std::memcpy(st, previousSt, offsetof(StateInfo, key));
  
@@ -7791,7 +7801,7 @@ index ea0bd4f5b..5d3a3322c 100644
  
      // Increment ply counters. In particular, rule50 will be reset to zero later on
      // in case of a capture or a pawn move.
-@@ -909,9 +919,17 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -909,9 +920,17 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
      st->repWindow = std::min(st->repWindow + 1, MAX_HIST - 1);
  
      auto& dpps = dirties.dirtyPawnPairs;
@@ -7810,7 +7820,7 @@ index ea0bd4f5b..5d3a3322c 100644
      dpps.before[WHITE] = pieces(WHITE, PAWN);
      dpps.before[BLACK] = pieces(BLACK, PAWN);
  
-@@ -937,7 +955,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -937,7 +956,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
          assert(captured == make_piece(us, ROOK));
  
          Square rfrom, rto;
@@ -7819,7 +7829,7 @@ index ea0bd4f5b..5d3a3322c 100644
  
          k ^= Zobrist::psq[captured][rfrom] ^ Zobrist::psq[captured][rto];
          st->nonPawnKey[us] ^= Zobrist::psq[captured][rfrom] ^ Zobrist::psq[captured][rto];
-@@ -962,7 +980,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -962,7 +981,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
                  assert(piece_on(capsq) == make_piece(them, PAWN));
  
                  // Update board and piece lists in ep case, normal captures are updated later
@@ -7828,7 +7838,7 @@ index ea0bd4f5b..5d3a3322c 100644
              }
  
              st->pawnKey ^= Zobrist::psq[captured][capsq];
-@@ -973,7 +991,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -973,7 +992,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
              st->nonPawnKey[them] ^= Zobrist::psq[captured][capsq];
  
              if (type_of(captured) <= BISHOP)
@@ -7837,7 +7847,7 @@ index ea0bd4f5b..5d3a3322c 100644
          }
  
          dp.remove_pc = captured;
-@@ -1000,10 +1018,17 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -1000,10 +1019,17 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
          st->epSquare = SQ_NONE;
      }
  
@@ -7859,7 +7869,7 @@ index ea0bd4f5b..5d3a3322c 100644
  
      // If the moving piece is a pawn do some special extra work
      if (type_of(pc) == PAWN)
-@@ -1018,6 +1043,8 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -1018,6 +1044,8 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
              // If there are no pawns attacking the ep square, ep is not possible.
              if (pawns)
              {
@@ -7868,7 +7878,7 @@ index ea0bd4f5b..5d3a3322c 100644
                  Square   ksq         = square<KING>(them);
                  Bitboard notBlockers = ~previousSt->blockersForKing[them];
                  bool     noDiscovery = (from & notBlockers) || file_of(from) == file_of(ksq);
-@@ -1053,7 +1080,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -1053,7 +1081,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
              st->nonPawnKey[us] ^= Zobrist::psq[promotion][to];
  
              if (pt <= BISHOP)
@@ -7877,7 +7887,7 @@ index ea0bd4f5b..5d3a3322c 100644
  
              // Update material
              st->nonPawnMaterial[us] += PieceValue[promotion];
-@@ -1072,41 +1099,75 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -1072,41 +1100,75 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
          st->nonPawnKey[us] ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
  
          if (type_of(pc) <= BISHOP)
@@ -7968,7 +7978,7 @@ index ea0bd4f5b..5d3a3322c 100644
      }
  
      // Set capture piece
-@@ -1115,24 +1176,30 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -1115,24 +1177,30 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
      // Calculate checkers bitboard (if move gives check)
      st->checkersBB = givesCheck ? attackers_to(square<KING>(them)) & pieces(us) : 0;
  
@@ -8011,7 +8021,7 @@ index ea0bd4f5b..5d3a3322c 100644
  
      assert(pos_is_ok());
  
-@@ -1210,182 +1277,216 @@ void Position::undo_move(Move m) {
+@@ -1210,182 +1278,216 @@ void Position::undo_move(Move m) {
  
  #ifdef USE_AVX512ICL
  
@@ -8381,7 +8391,7 @@ index ea0bd4f5b..5d3a3322c 100644
  }
  
  #else
-@@ -1417,11 +1518,11 @@ void Position::update_piece_threats(Piece               pc,
+@@ -1417,11 +1519,11 @@ void Position::update_piece_threats(Piece               pc,
      const Bitboard  sliders = (pieces(BISHOP, QUEEN) & bAttacks) | (pieces(ROOK, QUEEN) & rAttacks);
  
      auto process_sliders = [&](bool addDirectAttacks) {
@@ -8396,7 +8406,7 @@ index ea0bd4f5b..5d3a3322c 100644
          }();
  
          Bitboard b = sliders;
-@@ -1430,11 +1531,14 @@ void Position::update_piece_threats(Piece               pc,
+@@ -1430,11 +1532,14 @@ void Position::update_piece_threats(Piece               pc,
              Square sliderSq = pop_lsb(b);
              Piece  slider   = piece_on(sliderSq);
  
@@ -8414,7 +8424,7 @@ index ea0bd4f5b..5d3a3322c 100644
              {
                  const Square threatenedSq = lsb(discovered);
                  const Piece  threatenedPc = piece_on(threatenedSq);
-@@ -1506,10 +1610,30 @@ Key Position::prefetch_key(Move m) const {
+@@ -1506,10 +1611,30 @@ Key Position::prefetch_key(Move m) const {
  
      k ^= Zobrist::psq[captured][to] ^ Zobrist::psq[pc][to] ^ Zobrist::psq[pc][from];
  
@@ -8447,7 +8457,7 @@ index ea0bd4f5b..5d3a3322c 100644
  }
  
  // Helper used to do/undo a castling move. This is a bit
-@@ -1557,9 +1681,7 @@ void Position::do_null_move() {
+@@ -1557,9 +1682,7 @@ void Position::do_null_move() {
      st                    = &stateInfos[stateIdx];
  
      // Remaining fields are recomputed, invalidated or overwritten below.
@@ -8458,7 +8468,7 @@ index ea0bd4f5b..5d3a3322c 100644
  
      if (st->epSquare != SQ_NONE)
      {
-@@ -1569,13 +1691,14 @@ void Position::do_null_move() {
+@@ -1569,13 +1692,14 @@ void Position::do_null_move() {
  
      st->key ^= Zobrist::side;
  
@@ -8475,7 +8485,7 @@ index ea0bd4f5b..5d3a3322c 100644
  
      st->repetition = 0;
  
-@@ -1595,8 +1718,9 @@ void Position::undo_null_move() {
+@@ -1595,8 +1719,9 @@ void Position::undo_null_move() {
  
  
  // Tests if the SEE (Static Exchange Evaluation)
@@ -8487,7 +8497,7 @@ index ea0bd4f5b..5d3a3322c 100644
  bool Position::see_ge(Move m, int threshold) const {
  
      assert(m.is_ok());
-@@ -1605,9 +1729,10 @@ bool Position::see_ge(Move m, int threshold) const {
+@@ -1605,9 +1730,10 @@ bool Position::see_ge(Move m, int threshold) const {
      if (m.type_of() != NORMAL)
          return VALUE_ZERO >= threshold;
  
@@ -8499,7 +8509,7 @@ index ea0bd4f5b..5d3a3322c 100644
  
      int swap = PieceValue[piece_on(to)] - threshold;
      if (swap < 0)
-@@ -1617,7 +1742,43 @@ bool Position::see_ge(Move m, int threshold) const {
+@@ -1617,7 +1743,43 @@ bool Position::see_ge(Move m, int threshold) const {
      if (swap <= 0)
          return true;
  
@@ -8544,7 +8554,7 @@ index ea0bd4f5b..5d3a3322c 100644
      Bitboard occupied  = pieces() ^ from ^ to;  // xoring to is important for pinned piece logic
      Color    stm       = sideToMove;
      Bitboard attackers = attackers_to(to, occupied);
-@@ -1712,6 +1873,33 @@ bool Position::is_draw(int ply) const {
+@@ -1712,6 +1874,33 @@ bool Position::is_draw(int ply) const {
      return is_repetition(ply);
  }
  
@@ -8578,7 +8588,7 @@ index ea0bd4f5b..5d3a3322c 100644
  // Return a draw score if a position repeats once earlier but strictly
  // after the root, or repeats twice before or at the root.
  bool Position::is_repetition(int ply) const { return st->repetition && st->repetition < ply; }
-@@ -1729,6 +1917,10 @@ bool Position::has_repeated() const {
+@@ -1729,6 +1918,10 @@ bool Position::has_repeated() const {
  // Tests if the position has a move which draws by repetition.
  // This function accurately matches the outcome of is_draw() over all legal moves.
  bool Position::upcoming_repetition(int ply) const {
@@ -8589,7 +8599,7 @@ index ea0bd4f5b..5d3a3322c 100644
      Key originalKey = st->key;
      Key other       = originalKey ^ stateInfos[(stateIdx - 1) & (MAX_HIST - 1)].key ^ Zobrist::side;
  
-@@ -1759,10 +1951,7 @@ bool Position::upcoming_repetition(int ply) const {
+@@ -1759,10 +1952,7 @@ bool Position::upcoming_repetition(int ply) const {
                  // The path must be clear of pieces for a move to be legal.
                  if (!((between_bb(s1, s2) ^ s2) & pieces()))
                  {
