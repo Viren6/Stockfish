@@ -1206,7 +1206,7 @@ index 0924756dc..cb33283ea 100644
  // assuming an empty board.
  sf_always_inline constexpr Bitboard attacks_bb(PieceType pt, Square s, Color c = COLOR_NB) {
 diff --git a/src/engine.cpp b/src/engine.cpp
-index e116029d5..eb1ca06c8 100644
+index e116029d5..fe796128e 100644
 --- a/src/engine.cpp
 +++ b/src/engine.cpp
 @@ -20,6 +20,7 @@
@@ -1217,7 +1217,15 @@ index e116029d5..eb1ca06c8 100644
  #include <filesystem>
  #include <iosfwd>
  #include <memory>
-@@ -59,8 +60,10 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
+@@ -32,7 +33,6 @@
+ #include "evaluate.h"
+ #include "misc.h"
+ #include "nnue/network.h"
+-#include "nnue/nnue_common.h"
+ #include "numa.h"
+ #include "perft.h"
+ #include "position.h"
+@@ -59,8 +59,10 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
      binaryDirectory(path ? CommandLine::get_binary_directory(*path) : std::filesystem::path{}),
      numaContext(NumaConfig::from_system(DefaultNumaPolicy)),
      threads(),
@@ -1230,7 +1238,7 @@ index e116029d5..eb1ca06c8 100644
  
      pos.set(StartFEN, false);
  
-@@ -73,7 +76,11 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
+@@ -73,7 +75,11 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
      options.add(  //
        "NumaPolicy", Option("auto", [this](const Option& o) {
            if (!set_numa_config_from_option(o))
@@ -1243,7 +1251,7 @@ index e116029d5..eb1ca06c8 100644
            return numa_config_information_as_string() + "\n"
                 + thread_allocation_information_as_string();
        }));
-@@ -135,9 +142,20 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
+@@ -135,9 +141,20 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
      options.add(  //
        "EvalFile", Option(EvalFileDefaultName, [this](const Option& o) {
            load_network(path_from_utf8(std::string(o)));
@@ -1264,7 +1272,7 @@ index e116029d5..eb1ca06c8 100644
      resize_threads();
      dirty = false;
  }
-@@ -164,6 +182,9 @@ void Engine::search_clear() {
+@@ -164,6 +181,9 @@ void Engine::search_clear() {
      // TODO: does not work with multiple instances
      Tablebases::init(options["SyzygyPath"]);  // Free mapped files
  
@@ -1274,7 +1282,7 @@ index e116029d5..eb1ca06c8 100644
      if (!dirty)
          return;
  
-@@ -242,7 +263,21 @@ bool Engine::set_numa_config_from_option(const std::string& o) {
+@@ -242,7 +262,21 @@ bool Engine::set_numa_config_from_option(const std::string& o) {
  
  void Engine::resize_threads() {
      threads.wait_for_search_finished();
@@ -1297,7 +1305,7 @@ index e116029d5..eb1ca06c8 100644
                  updateContext);
  
      // Reallocate the hash with the new threadpool size
-@@ -261,68 +296,92 @@ void Engine::set_ponderhit(bool b) { threads.main_manager()->ponder = b; }
+@@ -261,68 +295,92 @@ void Engine::set_ponderhit(bool b) { threads.main_manager()->ponder = b; }
  // network related
  
  void Engine::verify_network() const {
@@ -1419,7 +1427,7 @@ index e116029d5..eb1ca06c8 100644
  
      return network_;
  }
-@@ -330,8 +389,31 @@ LargePagePtr<Eval::NNUE::Network> Engine::get_default_network() {
+@@ -330,8 +388,31 @@ LargePagePtr<Eval::NNUE::Network> Engine::get_default_network() {
  void Engine::load_network(const std::filesystem::path& file) {
      network.modify_and_replicate(
        [this, &file](NN::Network& network_) { network_.load(binaryDirectory, file, networkFile); });
