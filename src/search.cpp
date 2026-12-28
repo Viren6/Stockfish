@@ -29,6 +29,7 @@
 #include <initializer_list>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <ratio>
 #include <string>
 #include <unordered_map>

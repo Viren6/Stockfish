@@ -31,6 +31,7 @@
 #include <variant>
 #include <vector>
 
+#include "evaluate.h"
 #include "misc.h"
 #include "history.h"
 #include "memory.h"
