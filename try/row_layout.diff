@@ -1007,7 +1007,7 @@ index 27b156bb6..0f8287da0 100644
  
  #if defined(__clang__)
 diff --git a/src/nnue/features/full_threats.cpp b/src/nnue/features/full_threats.cpp
-index 1b672a549..5f2c3cb01 100644
+index 1b672a549..8dd053f9d 100644
 --- a/src/nnue/features/full_threats.cpp
 +++ b/src/nnue/features/full_threats.cpp
 @@ -22,6 +22,7 @@
@@ -1050,7 +1050,7 @@ index 1b672a549..5f2c3cb01 100644
          }
  
          offsets[pt] = offset;
-@@ -101,152 +109,179 @@ constexpr auto init_threat_luts() {
+@@ -101,152 +109,183 @@ constexpr auto init_threat_luts() {
  
  constexpr ThreatLUTs threat_luts = init_threat_luts();
  
@@ -1063,7 +1063,11 @@ index 1b672a549..5f2c3cb01 100644
 +// Number of a feature for White with her king on the files e to h, Dimensions or more if there is
 +// no such feature. Two pieces of the same type threaten each other, and of these two threats only
 +// the one downwards is a feature.
-+static IndexType feature_index(Piece attacker, Square from, Square to, Piece attacked) {
++// Not inlined: MSVC would calculate wrong rows in the loop of features_of_rows().
++static sf_never_inline IndexType feature_index(Piece  attacker,
++                                               Square from,
++                                               Square to,
++                                               Piece  attacked) {
 +    return threat_luts.lut1[attacker][attacked][from < to]
 +         + threat_luts.lut2[type_of(attacker)][from][to];
 +}
