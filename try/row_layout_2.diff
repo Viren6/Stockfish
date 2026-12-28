@@ -1007,7 +1007,7 @@ index 27b156bb6..0f8287da0 100644
  
  #if defined(__clang__)
 diff --git a/src/nnue/features/full_threats.cpp b/src/nnue/features/full_threats.cpp
-index 1b672a549..8dd053f9d 100644
+index 1b672a549..05f6cfe89 100644
 --- a/src/nnue/features/full_threats.cpp
 +++ b/src/nnue/features/full_threats.cpp
 @@ -22,6 +22,7 @@
@@ -1076,7 +1076,7 @@ index 1b672a549..8dd053f9d 100644
 -    unsigned attacker_oriented = attacker ^ swap;
 -    unsigned attacked_oriented = attacked ^ swap;
 +// Number of the row for the same threat, see the header
-+static IndexType row_index(Piece attacker, Square from, Square to, Piece attacked) {
++static sf_never_inline IndexType row_index(Piece attacker, Square from, Square to, Piece attacked) {
 +    const Color     us     = color_of(attacker);
 +    const PieceType pt     = type_of(attacker);
 +    const int       mirror = file_of(from) >= FILE_E;
