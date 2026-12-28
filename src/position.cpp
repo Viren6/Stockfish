@@ -555,6 +555,7 @@ void Position::compute_check_info() const {
 }
 
 
+// Computes the squares threatened by ~stm. Called on demand by threats_by().
 void Position::compute_threats() const {
 
     const Bitboard occ  = pieces() ^ pieces(sideToMove, KING);
@@ -1042,6 +1043,8 @@ void Position::do_move(Move                   m,
             // If there are no pawns attacking the ep square, ep is not possible.
             if (pawns)
             {
+                assert(previousSt->checkSquares[KNIGHT]);  // see ensure_check_info()
+
                 Square   ksq         = square<KING>(them);
                 Bitboard notBlockers = ~previousSt->blockersForKing[them];
                 bool     noDiscovery = (from & notBlockers) || file_of(from) == file_of(ksq);
