@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <initializer_list>
 #include <new>
 #include <type_traits>  // IWYU pragma: keep
 #include <utility>      // IWYU pragma: keep
@@ -550,8 +551,10 @@ sf_always_inline vec_t load_weights(const i8* row, usize j) {
         : "r"(row), "r"(j), "i"(K * sizeof(vec_t)), "m"(whole));
         #endif
     return weights;
-    #else
+    #elif defined(__GNUC__)
     return reinterpret_cast<const volatile vec_t*>(row + j)[K];
+    #else
+    return reinterpret_cast<const vec_t*>(row + j)[K];
     #endif
 }
 
