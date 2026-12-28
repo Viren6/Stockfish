@@ -1,6 +1,8 @@
-row_layout base ubuntu-24.04
-row_layout base ubuntu-24.04-arm
-row_layout base macos-15
-row_layout2 base2 ubuntu-24.04
-row_layout2 base2 ubuntu-24.04-arm
-row_layout3 base3 ubuntu-24.04
+smaller_state master_1228 ubuntu-24.04
+smaller_state master_1228 ubuntu-24.04
+smaller_state master_1228 ubuntu-24.04
+smaller_state master_1228 ubuntu-24.04
+smaller_state master_1228 ubuntu-24.04
+smaller_state master_1228 ubuntu-24.04
+smaller_state master_1228 ubuntu-24.04-arm
+smaller_state master_1228 ubuntu-24.04-arm
