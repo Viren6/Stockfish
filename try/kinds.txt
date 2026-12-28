@@ -1,1 +1,1 @@
-iwyu
+iwyu msvc mingw

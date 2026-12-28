@@ -1453,7 +1453,7 @@ index e116029d5..eb1ca06c8 100644
  
  void Engine::save_network(const std::optional<std::filesystem::path>& file) {
 diff --git a/src/engine.h b/src/engine.h
-index 2db5d779b..bbc1abcd3 100644
+index 2db5d779b..84373726c 100644
 --- a/src/engine.h
 +++ b/src/engine.h
 @@ -19,6 +19,7 @@
@@ -1464,7 +1464,15 @@ index 2db5d779b..bbc1abcd3 100644
  #include <functional>
  #include <filesystem>
  #include <map>
-@@ -96,7 +97,7 @@ class Engine {
+@@ -30,6 +31,7 @@
+ #include <variant>
+ #include <vector>
+ 
++#include "evaluate.h"
+ #include "misc.h"
+ #include "history.h"
+ #include "memory.h"
+@@ -96,7 +98,7 @@ class Engine {
      // network related
  
      void                              verify_network() const;
@@ -1473,7 +1481,7 @@ index 2db5d779b..bbc1abcd3 100644
      void                              load_network(const std::filesystem::path& file);
      void save_network(const std::optional<std::filesystem::path>& file);
  
-@@ -119,7 +120,7 @@ class Engine {
+@@ -119,7 +121,7 @@ class Engine {
      std::string                          thread_binding_information_as_string() const;
  
     private:
@@ -1482,7 +1490,7 @@ index 2db5d779b..bbc1abcd3 100644
  
      const std::filesystem::path binaryDirectory;
  
-@@ -132,6 +133,18 @@ class Engine {
+@@ -132,6 +134,18 @@ class Engine {
      TranspositionTable                                tt;
      Eval::NNUE::EvalFile                              networkFile;
      LazyNumaReplicatedSystemWide<Eval::NNUE::Network> network;
@@ -4956,10 +4964,10 @@ index d7a0482a7..4724bff02 100644
          constexpr IndexType Start = NumChunks * 16;
  
 diff --git a/src/nnue/network.cpp b/src/nnue/network.cpp
-index eb339a2ad..76c20a0d4 100644
+index eb339a2ad..94aa04d07 100644
 --- a/src/nnue/network.cpp
 +++ b/src/nnue/network.cpp
-@@ -21,15 +21,16 @@
+@@ -21,19 +21,21 @@
  #include <cstdlib>
  #include <fstream>
  #include <iostream>
@@ -4977,7 +4985,12 @@ index eb339a2ad..76c20a0d4 100644
  #include "../evaluate.h"
  #include "../misc.h"
  #include "../position.h"
-@@ -45,19 +46,42 @@
+ #include "../types.h"
++#include "nnue_accumulator.h"
+ #include "nnue_architecture.h"
+ #include "nnue_common.h"
+ #include "nnue_misc.h"
+@@ -45,19 +47,42 @@
  //     const unsigned char        gEmbeddedNNUEData[];  // a pointer to the embedded data
  //     const unsigned char *const gEmbeddedNNUEEnd;     // a marker to the end
  //     const unsigned int         gEmbeddedNNUESize;    // the size of the embedded file
@@ -5022,7 +5035,7 @@ index eb339a2ad..76c20a0d4 100644
  #endif
  
  
-@@ -83,7 +107,7 @@ bool read_parameters(std::istream& stream, T& reference) {
+@@ -83,7 +108,7 @@ bool read_parameters(std::istream& stream, T& reference) {
  void Network::export_embedded(const std::optional<fs::path>& filename) {
      if (has_embedded() && gEmbeddedNNUESize)
      {
@@ -5031,7 +5044,7 @@ index eb339a2ad..76c20a0d4 100644
          std::ofstream stream(actualFilename, std::ios::binary);
          stream.write(reinterpret_cast<const char*>(gEmbeddedNNUEData),
                       std::streamsize(gEmbeddedNNUESize));
-@@ -109,50 +133,29 @@ void Network::load(const fs::path& rootDirectory, fs::path evalfilePath, EvalFil
+@@ -109,50 +134,29 @@ void Network::load(const fs::path& rootDirectory, fs::path evalfilePath, EvalFil
      if (evalfilePath.empty())
          evalfilePath = evalFile.defaultName;
  
@@ -5090,7 +5103,7 @@ index eb339a2ad..76c20a0d4 100644
      return static_cast<Value>(positional);
  }
  
-@@ -171,7 +174,8 @@ void Network::verify(const std::function<void(std::string_view)>& f,
+@@ -171,7 +175,8 @@ void Network::verify(const std::function<void(std::string_view)>& f,
                "Network evaluation parameters compatible with the engine must be available.";
              std::string msg2 =
                "The network file " + evalfilePath.string() + " was not loaded successfully.";
@@ -5100,7 +5113,7 @@ index eb339a2ad..76c20a0d4 100644
                                 "including the directory name, to the network file.";
              std::string msg4 = "The default net can be downloaded from: "
                                 "https://tests.stockfishchess.org/api/nn/"
-@@ -237,7 +241,8 @@ void Network::load_external(const fs::path& dir, const fs::path& evalfilePath, E
+@@ -237,7 +242,8 @@ void Network::load_external(const fs::path& dir, const fs::path& evalfilePath, E
  }
  
  
@@ -5110,7 +5123,7 @@ index eb339a2ad..76c20a0d4 100644
      // C++ way to prepare a buffer for a memory stream
      class MemoryBuffer: public std::basic_streambuf<char> {
         public:
-@@ -252,13 +257,23 @@ void Network::load_internal(EvalFile& evalFile) {
+@@ -252,13 +258,23 @@ void Network::load_internal(EvalFile& evalFile) {
          return;
  #endif
  
@@ -5139,7 +5152,7 @@ index eb339a2ad..76c20a0d4 100644
  }
  
  
-@@ -285,6 +300,13 @@ usize Network::get_content_hash() const {
+@@ -285,6 +301,13 @@ usize Network::get_content_hash() const {
      return h;
  }
  
@@ -5177,18 +5190,21 @@ index 81c26334a..f45240eae 100644
     private:
      void initialize();
 diff --git a/src/nnue/nnue_accumulator.cpp b/src/nnue/nnue_accumulator.cpp
-index 36208a313..9d1695af4 100644
+index 36208a313..d8bb22864 100644
 --- a/src/nnue/nnue_accumulator.cpp
 +++ b/src/nnue/nnue_accumulator.cpp
-@@ -23,6 +23,7 @@
+@@ -21,8 +21,10 @@
+ #include <algorithm>
+ #include <array>
  #include <cassert>
++#include <initializer_list>
  #include <new>
  #include <type_traits>  // IWYU pragma: keep
 +#include <utility>      // IWYU pragma: keep
  
  #include "../bitboard.h"
  #include "../misc.h"
-@@ -39,7 +40,6 @@ using namespace SIMD;
+@@ -39,7 +41,6 @@ using namespace SIMD;
  
  namespace {
  
@@ -5196,7 +5212,7 @@ index 36208a313..9d1695af4 100644
  void update_accumulator_incremental(Color                     perspective,
                                      const FeatureTransformer& featureTransformer,
                                      const Square              ksq,
-@@ -48,12 +48,27 @@ void update_accumulator_incremental(Color                     perspective,
+@@ -48,12 +49,27 @@ void update_accumulator_incremental(Color                     perspective,
                                      const AccumulatorState&   computed);
  
  void update_accumulator_incremental_both(const FeatureTransformer& featureTransformer,
@@ -5230,7 +5246,7 @@ index 36208a313..9d1695af4 100644
  
  void update_accumulator_refresh_cache(Color                     perspective,
                                        const FeatureTransformer& featureTransformer,
-@@ -67,20 +82,37 @@ const AccumulatorState& AccumulatorStack::latest() const noexcept { return accum
+@@ -67,20 +83,37 @@ const AccumulatorState& AccumulatorStack::latest() const noexcept { return accum
  
  AccumulatorState& AccumulatorStack::mut_latest() noexcept { return accumulators[size - 1]; }
  
@@ -5272,7 +5288,7 @@ index 36208a313..9d1695af4 100644
      new (&st.dirtyPawnPairs) DirtyPawnPairs;
      size++;
      return st;
-@@ -98,7 +130,7 @@ void AccumulatorStack::evaluate(const Position&           pos,
+@@ -98,7 +131,7 @@ void AccumulatorStack::evaluate(const Position&           pos,
      const usize last_white = find_last_usable_accumulator(WHITE, pos);
      const usize last_black = find_last_usable_accumulator(BLACK, pos);
  
@@ -5281,7 +5297,7 @@ index 36208a313..9d1695af4 100644
          forward_update_incremental_both(pos, featureTransformer, last_white, last_black);
      else
      {
-@@ -113,7 +145,7 @@ void AccumulatorStack::evaluate_side(Color                     perspective,
+@@ -113,7 +146,7 @@ void AccumulatorStack::evaluate_side(Color                     perspective,
                                       AccumulatorCaches&        cache,
                                       usize                     last_usable_accum) noexcept {
  
@@ -5290,7 +5306,7 @@ index 36208a313..9d1695af4 100644
          || try_hybrid_update(perspective, pos, featureTransformer, cache, last_usable_accum))
          forward_update_incremental(perspective, pos, featureTransformer, last_usable_accum);
  
-@@ -139,7 +171,7 @@ usize AccumulatorStack::find_last_usable_accumulator(Color perspective,
+@@ -139,7 +172,7 @@ usize AccumulatorStack::find_last_usable_accumulator(Color perspective,
      // All traversed states must use the same block.
      for (usize curr_idx = idx; curr_idx > 0; curr_idx--)
      {
@@ -5299,7 +5315,7 @@ index 36208a313..9d1695af4 100644
              return curr_idx;
  
          const auto& dirtyPiece = accumulators[curr_idx].dirtyPiece;
-@@ -163,7 +195,7 @@ void AccumulatorStack::forward_update_incremental(Color                     pers
+@@ -163,7 +196,7 @@ void AccumulatorStack::forward_update_incremental(Color                     pers
                                 PSQFeatureSet::block(pos, perspective), featureTransformer, begin,
                                 size);
  
@@ -5308,7 +5324,7 @@ index 36208a313..9d1695af4 100644
  }
  
  void AccumulatorStack::forward_update_incremental(Color                     perspective,
-@@ -175,11 +207,23 @@ void AccumulatorStack::forward_update_incremental(Color                     pers
+@@ -175,11 +208,23 @@ void AccumulatorStack::forward_update_incremental(Color                     pers
  
      assert(begin < accumulators.size());
      assert(end <= size);
@@ -5335,7 +5351,7 @@ index 36208a313..9d1695af4 100644
  }
  
  void AccumulatorStack::backward_update_incremental(Color                     perspective,
-@@ -189,16 +233,19 @@ void AccumulatorStack::backward_update_incremental(Color                     per
+@@ -189,16 +234,19 @@ void AccumulatorStack::backward_update_incremental(Color                     per
  
      assert(end < accumulators.size());
      assert(end < size);
@@ -5359,7 +5375,7 @@ index 36208a313..9d1695af4 100644
  }
  
  void AccumulatorStack::forward_update_incremental_both(const Position&           pos,
-@@ -208,29 +255,39 @@ void AccumulatorStack::forward_update_incremental_both(const Position&
+@@ -208,29 +256,39 @@ void AccumulatorStack::forward_update_incremental_both(const Position&
  
      assert(white_begin < size);
      assert(black_begin < size);
@@ -5414,7 +5430,7 @@ index 36208a313..9d1695af4 100644
  }
  
  namespace {
-@@ -257,18 +314,6 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
+@@ -257,18 +315,6 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
  
  sf_always_inline void increment_index(IndexType& j) { j += __riscv_vsetvl_e16m8(Dimensions - j); }
  
@@ -5433,7 +5449,7 @@ index 36208a313..9d1695af4 100644
  template<int sign>
  sf_always_inline Tile apply_feature_single(IndexType j, Tile acc, const i8* data) {
      static_assert(sign == +1 || sign == -1);
-@@ -341,52 +386,58 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
+@@ -341,52 +387,58 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
  
  sf_always_inline void increment_index(IndexType& j) { j += Tiling::TileHeight; }
  
@@ -5519,7 +5535,7 @@ index 36208a313..9d1695af4 100644
      UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
      {
          if constexpr (sign == +1)
-@@ -402,23 +453,17 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
+@@ -402,23 +454,17 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
              acc[k + 1]           = vec_sub_16(acc[k + 1], __lsx_vexth_h_b(weight));
          }
      }
@@ -5549,7 +5565,7 @@ index 36208a313..9d1695af4 100644
          if constexpr (sign == +1)
          {
              acc[k]     = vec_add_16(acc[k], lo);
-@@ -430,265 +475,247 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
+@@ -430,265 +476,247 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
              acc[k + 1] = vec_sub_16(acc[k + 1], hi);
          }
      }
@@ -6014,7 +6030,7 @@ index 36208a313..9d1695af4 100644
  void update_accumulator_incremental(Color                     perspective,
                                      const FeatureTransformer& featureTransformer,
                                      const Square              ksq,
-@@ -696,93 +723,220 @@ void update_accumulator_incremental(Color                     perspective,
+@@ -696,93 +724,220 @@ void update_accumulator_incremental(Color                     perspective,
                                      AccumulatorState&         target_state,
                                      const AccumulatorState&   computed) {
  
@@ -6311,7 +6327,7 @@ index 36208a313..9d1695af4 100644
  }
  
  Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
-@@ -888,38 +1042,54 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
+@@ -888,38 +1043,54 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
  #endif
  }
  
@@ -6387,7 +6403,7 @@ index 36208a313..9d1695af4 100644
  }
  
  void undo_dirty_piece(const DirtyPiece&             dirtyPiece,
-@@ -955,37 +1125,21 @@ void update_accumulator_refresh_cache(Color                     perspective,
+@@ -955,37 +1126,21 @@ void update_accumulator_refresh_cache(Color                     perspective,
                                        AccumulatorState&         accumulator,
                                        AccumulatorCaches&        cache) {
  
@@ -6437,7 +6453,7 @@ index 36208a313..9d1695af4 100644
  }
  
  }
-@@ -1014,11 +1168,11 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
+@@ -1014,11 +1169,11 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
      if (((int(oldKsq) ^ int(ksq)) & FILE_E) || (oldKsq == ksq && oldBlock == psqBlock))
          return false;
  
@@ -6451,7 +6467,7 @@ index 36208a313..9d1695af4 100644
              return false;
  
          forward_update_incremental(perspective, oldKsq, oldBlock, featureTransformer, begin, idx);
-@@ -1030,8 +1184,8 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
+@@ -1030,8 +1185,8 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
      for (usize i = size - 1; i > idx; --i)
          undo_dirty_piece(accumulators[i].dirtyPiece, pieces, pieceBB);
  
@@ -6462,7 +6478,7 @@ index 36208a313..9d1695af4 100644
  
      auto     previousPieces  = pieces;  // copies 64 bytes!
      Bitboard previousPieceBB = pieceBB;
-@@ -1042,68 +1196,29 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
+@@ -1042,68 +1197,29 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
      const auto* oldPsqWeights = featureTransformer.psq_weights(oldBlock);
      const auto* psqWeights    = featureTransformer.psq_weights(psqBlock);
  
@@ -10941,10 +10957,16 @@ index d93f0ad47..8b8334464 100644
      auto cbegin() const noexcept { return threads.cbegin(); }
      auto begin() noexcept { return threads.begin(); }
 diff --git a/src/tt.cpp b/src/tt.cpp
-index 9302b7b50..247983f93 100644
+index 9302b7b50..a45611247 100644
 --- a/src/tt.cpp
 +++ b/src/tt.cpp
-@@ -35,59 +35,30 @@
+@@ -29,65 +29,35 @@
+ #include "bitboard.h"
+ #include "memory.h"
+ #include "misc.h"
+-#include "syzygy/tbprobe.h"
+ #include "thread.h"
+ 
  namespace Stockfish {
  
  
@@ -11021,7 +11043,7 @@ index 9302b7b50..247983f93 100644
  };
  
  // A TranspositionTable is an array of Cluster, of size clusterCount. Each
-@@ -110,67 +81,62 @@ struct Cluster {
+@@ -110,67 +80,62 @@ struct Cluster {
  static_assert(sizeof(Cluster) == 32, "Suboptimal Cluster size");
  
  // Populates the TTEntry and its key with a new node's data, possibly overwriting
@@ -11123,7 +11145,7 @@ index 9302b7b50..247983f93 100644
  }
  
  
-@@ -245,8 +211,10 @@ int TranspositionTable::hashfull(int maxAge) const {
+@@ -245,8 +210,10 @@ int TranspositionTable::hashfull(int maxAge) const {
      int cnt = 0;
      for (int i = 0; i < 1000; ++i)
          for (int j = 0; j < ClusterSize; ++j)
@@ -11136,7 +11158,7 @@ index 9302b7b50..247983f93 100644
  
      return cnt / ClusterSize;
  }
-@@ -255,7 +223,7 @@ int TranspositionTable::hashfull(int maxAge) const {
+@@ -255,7 +222,7 @@ int TranspositionTable::hashfull(int maxAge) const {
  // Must be called at the beginning of each root search to track entry aging
  void TranspositionTable::new_search() {
      ++generation8;
@@ -11145,7 +11167,7 @@ index 9302b7b50..247983f93 100644
      generation8 &= GENERATION_MASK;
  }
  
-@@ -287,22 +255,28 @@ std::tuple<bool, TTData, TTWriter> TranspositionTable::probe(const Key key) cons
+@@ -287,22 +254,28 @@ std::tuple<bool, TTData, TTWriter> TranspositionTable::probe(const Key key) cons
      if (matches)
      {
          static_assert(KeyBits == 21, "Index computation below assumes KeyBits == 21");
