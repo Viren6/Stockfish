@@ -1,8 +1,8 @@
-smaller_state master_1228 ubuntu-24.04
-smaller_state master_1228 ubuntu-24.04
-smaller_state master_1228 ubuntu-24.04
-smaller_state master_1228 ubuntu-24.04
-smaller_state master_1228 ubuntu-24.04
-smaller_state master_1228 ubuntu-24.04
-smaller_state master_1228 ubuntu-24.04-arm
-smaller_state master_1228 ubuntu-24.04-arm
+smaller base ubuntu-24.04
+smaller base ubuntu-24.04
+smaller base ubuntu-24.04
+smaller base ubuntu-24.04
+smaller base ubuntu-24.04
+smaller base ubuntu-24.04
+smaller base ubuntu-24.04-arm
+smaller base ubuntu-24.04-arm
