@@ -3347,10 +3347,18 @@ index a1778e6ac..cd40ef443 100644
      }
  
 diff --git a/src/position.cpp b/src/position.cpp
-index ea0bd4f5b..efcc38a54 100644
+index ea0bd4f5b..5b0de6be4 100644
 --- a/src/position.cpp
 +++ b/src/position.cpp
-@@ -56,7 +56,7 @@ namespace Zobrist {
+@@ -30,6 +30,7 @@
+ #include <memory>
+ #include <sstream>
+ #include <string_view>
++#include <utility>
+ 
+ #include "bitboard.h"
+ #include "history.h"
+@@ -56,7 +57,7 @@ namespace Zobrist {
  constexpr Key side = 1ULL;
  
  // No combination of ep and castling key components may cancel, so that a
@@ -3359,7 +3367,7 @@ index ea0bd4f5b..efcc38a54 100644
  static_assert(
    [] {
        for (int a = 0; a < CASTLING_RIGHT_NB; ++a)
-@@ -73,7 +73,7 @@ static_assert(
+@@ -73,7 +74,7 @@ static_assert(
                    }
        return true;
    }(),
@@ -3368,7 +3376,7 @@ index ea0bd4f5b..efcc38a54 100644
    "and key guarantee a unique position");
  
  // the least significant bit is reserved for the side to move
-@@ -99,28 +99,6 @@ constexpr std::string_view PieceToChar(" PNBRQK  pnbrqk");
+@@ -99,28 +100,6 @@ constexpr std::string_view PieceToChar(" PNBRQK  pnbrqk");
  static constexpr Piece Pieces[] = {W_PAWN, W_KNIGHT, W_BISHOP, W_ROOK, W_QUEEN, W_KING,
                                     B_PAWN, B_KNIGHT, B_BISHOP, B_ROOK, B_QUEEN, B_KING};
  
@@ -3397,7 +3405,7 @@ index ea0bd4f5b..efcc38a54 100644
  }  // namespace
  
  
-@@ -557,9 +535,9 @@ void Position::set_castling_right(Color c, Square rfrom) {
+@@ -557,9 +536,9 @@ void Position::set_castling_right(Color c, Square rfrom) {
  }
  
  
@@ -3410,7 +3418,7 @@ index ea0bd4f5b..efcc38a54 100644
  
      update_slider_blockers(WHITE);
      update_slider_blockers(BLACK);
-@@ -573,11 +551,10 @@ void Position::set_extra_bitboards() const {
+@@ -573,11 +552,10 @@ void Position::set_extra_bitboards() const {
      st->checkSquares[ROOK]   = rookAttacks;
      st->checkSquares[QUEEN]  = st->checkSquares[BISHOP] | st->checkSquares[ROOK];
      st->checkSquares[KING]   = 0;
@@ -3423,7 +3431,7 @@ index ea0bd4f5b..efcc38a54 100644
  void Position::compute_threats() const {
  
      const Bitboard occ  = pieces() ^ pieces(sideToMove, KING);
-@@ -612,7 +589,7 @@ void Position::set_state() const {
+@@ -612,7 +590,7 @@ void Position::set_state() const {
      st->nonPawnMaterial[WHITE] = st->nonPawnMaterial[BLACK] = VALUE_ZERO;
      st->checkersBB = attackers_to(square<KING>(sideToMove)) & pieces(~sideToMove);
  
@@ -3432,7 +3440,7 @@ index ea0bd4f5b..efcc38a54 100644
  
      for (Bitboard b = pieces(); b;)
      {
-@@ -643,7 +620,7 @@ void Position::set_state() const {
+@@ -643,7 +621,7 @@ void Position::set_state() const {
      st->key ^= Zobrist::castling[st->castlingRights];
      st->materialKey = compute_material_key();
  
@@ -3441,7 +3449,7 @@ index ea0bd4f5b..efcc38a54 100644
  }
  
  Key Position::compute_material_key() const {
-@@ -777,6 +754,8 @@ bool Position::legal(Move m) const {
+@@ -777,6 +755,8 @@ bool Position::legal(Move m) const {
      Square to   = m.to_sq();
      Piece  pc   = moved_piece(m);
  
@@ -3450,7 +3458,7 @@ index ea0bd4f5b..efcc38a54 100644
      // Use a slower but simpler function for uncommon cases
      if (m.type_of() != NORMAL)
          return MoveList<ALL>(*this).contains(m);
-@@ -837,11 +816,9 @@ bool Position::legal(Move m) const {
+@@ -837,11 +817,9 @@ bool Position::legal(Move m) const {
  }
  
  
@@ -3465,7 +3473,7 @@ index ea0bd4f5b..efcc38a54 100644
  
      Square from = m.from_sq();
      Square to   = m.to_sq();
-@@ -1018,6 +995,8 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -1018,6 +996,8 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
              // If there are no pawns attacking the ep square, ep is not possible.
              if (pawns)
              {
@@ -3474,7 +3482,7 @@ index ea0bd4f5b..efcc38a54 100644
                  Square   ksq         = square<KING>(them);
                  Bitboard notBlockers = ~previousSt->blockersForKing[them];
                  bool     noDiscovery = (from & notBlockers) || file_of(from) == file_of(ksq);
-@@ -1076,7 +1055,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -1076,7 +1056,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
      }
  
      // Update the key with the final value
@@ -3483,7 +3491,7 @@ index ea0bd4f5b..efcc38a54 100644
  
      // Switch side before prefetching to get correct history entries
      sideToMove = ~sideToMove;
-@@ -1115,10 +1094,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -1115,10 +1095,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
      // Calculate checkers bitboard (if move gives check)
      st->checkersBB = givesCheck ? attackers_to(square<KING>(them)) & pieces(us) : 0;
  
@@ -3496,7 +3504,7 @@ index ea0bd4f5b..efcc38a54 100644
  
      // Calculate the repetition info. It is the ply distance from the previous
      // occurrence of the same position, negative in the 3-fold case, or zero
-@@ -1127,7 +1105,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
+@@ -1127,7 +1106,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
      for (int i = 4; i <= st->repWindow; i += 2)
      {
          StateInfo* stp = &stateInfos[(stateIdx - i) & (MAX_HIST - 1)];
@@ -3505,7 +3513,7 @@ index ea0bd4f5b..efcc38a54 100644
          {
              st->repetition = stp->repetition ? -i : i;
              break;
-@@ -1512,6 +1490,27 @@ Key Position::prefetch_key(Move m) const {
+@@ -1512,6 +1491,27 @@ Key Position::prefetch_key(Move m) const {
      return adjust_key50<true>(k);
  }
  
@@ -3533,7 +3541,7 @@ index ea0bd4f5b..efcc38a54 100644
  // Helper used to do/undo a castling move. This is a bit
  // tricky in Chess960 where from/to squares can overlap.
  template<bool Do>
-@@ -1557,9 +1556,7 @@ void Position::do_null_move() {
+@@ -1557,9 +1557,7 @@ void Position::do_null_move() {
      st                    = &stateInfos[stateIdx];
  
      // Remaining fields are recomputed, invalidated or overwritten below.
@@ -3544,7 +3552,7 @@ index ea0bd4f5b..efcc38a54 100644
  
      if (st->epSquare != SQ_NONE)
      {
-@@ -1575,7 +1572,7 @@ void Position::do_null_move() {
+@@ -1575,7 +1573,7 @@ void Position::do_null_move() {
  
      sideToMove = ~sideToMove;
  
@@ -3553,7 +3561,7 @@ index ea0bd4f5b..efcc38a54 100644
  
      st->repetition = 0;
  
-@@ -1712,6 +1709,33 @@ bool Position::is_draw(int ply) const {
+@@ -1712,6 +1710,33 @@ bool Position::is_draw(int ply) const {
      return is_repetition(ply);
  }
  
@@ -3587,7 +3595,7 @@ index ea0bd4f5b..efcc38a54 100644
  // Return a draw score if a position repeats once earlier but strictly
  // after the root, or repeats twice before or at the root.
  bool Position::is_repetition(int ply) const { return st->repetition && st->repetition < ply; }
-@@ -1759,10 +1783,7 @@ bool Position::upcoming_repetition(int ply) const {
+@@ -1759,10 +1784,7 @@ bool Position::upcoming_repetition(int ply) const {
                  // The path must be clear of pieces for a move to be legal.
                  if (!((between_bb(s1, s2) ^ s2) & pieces()))
                  {
