@@ -3464,10 +3464,18 @@ index 16ed4be06..5ed48bdbc 100644
              _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(a, _mm_setzero_si128())))
      #endif
 diff --git a/src/numa.h b/src/numa.h
-index a1778e6ac..cd40ef443 100644
+index a1778e6ac..b878a99eb 100644
 --- a/src/numa.h
 +++ b/src/numa.h
-@@ -1067,17 +1067,9 @@ class NumaConfig {
+@@ -20,6 +20,7 @@
+ #define NUMA_H_INCLUDED
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cstdint>
+ #include <cstdlib>
+ #include <functional>
+@@ -1067,17 +1068,9 @@ class NumaConfig {
          // We try to gather this information from the sysfs first
          // https://www.kernel.org/doc/Documentation/ABI/stable/sysfs-devices-node
  
@@ -3486,7 +3494,7 @@ index a1778e6ac..cd40ef443 100644
          {
              remove_whitespace(*nodeIdsStr);
              for (usize n : indices_from_shortened_string(*nodeIdsStr))
-@@ -1091,7 +1083,7 @@ class NumaConfig {
+@@ -1091,7 +1084,7 @@ class NumaConfig {
                  // to have some whitespace, so we need to handle that.
                  if (!cpuIdsStr.has_value())
                  {
@@ -3495,7 +3503,7 @@ index a1778e6ac..cd40ef443 100644
                      break;
                  }
                  else
-@@ -1104,13 +1096,6 @@ class NumaConfig {
+@@ -1104,13 +1097,6 @@ class NumaConfig {
              }
          }
  
@@ -3509,7 +3517,7 @@ index a1778e6ac..cd40ef443 100644
  #elif defined(_WIN64)
  
          WORD numProcGroups = GetActiveProcessorGroupCount();
-@@ -1139,6 +1124,13 @@ class NumaConfig {
+@@ -1139,6 +1125,13 @@ class NumaConfig {
  
  #endif
  
@@ -3522,6 +3530,67 @@ index a1778e6ac..cd40ef443 100644
 +
          return cfg;
      }
+ 
+@@ -1504,12 +1497,14 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+     LazyNumaReplicatedSystemWide(LazyNumaReplicatedSystemWide&& other) noexcept :
+         NumaReplicatedBase(std::move(other)),
+         instances(std::exchange(other.instances, {})),
++        present(std::exchange(other.present, {})),
+         contentId(other.contentId) {}
+ 
+     LazyNumaReplicatedSystemWide& operator=(const LazyNumaReplicatedSystemWide&) = delete;
+     LazyNumaReplicatedSystemWide& operator=(LazyNumaReplicatedSystemWide&& other) noexcept {
+         NumaReplicatedBase::operator=(*this, std::move(other));
+         instances = std::exchange(other.instances, {});
++        present   = std::exchange(other.present, {});
+         contentId = other.contentId;
+ 
+         return *this;
+@@ -1567,6 +1562,9 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+     mutable std::vector<SystemWideSharedConstant<T>> instances;
+     mutable std::mutex                               mutex;
+ 
++    // Tells which instances are complete, for the threads that look without taking the lock
++    mutable std::vector<std::atomic<bool>> present;
++
+     // All instances are shared under the same identifier, as they have the same content.
+     // Otherwise those on the same system NUMA node would not share their memory.
+     usize contentId = 0;
+@@ -1591,14 +1589,14 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+     void ensure_present(NumaIndex idx) const {
+         assert(idx < instances.size());
+ 
+-        if (instances[idx] != nullptr)
++        if (present[idx].load(std::memory_order_acquire))
+             return;
+ 
+         assert(idx != 0);
+ 
+         std::unique_lock<std::mutex> lock(mutex);
+         // Check again for races.
+-        if (instances[idx] != nullptr)
++        if (present[idx].load(std::memory_order_relaxed))
+             return;
+ 
+         const NumaConfig& cfg = get_numa_config();
+@@ -1606,6 +1604,8 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+             instances[idx] = SystemWideSharedConstant<T>(contentId, get_discriminator(idx),
+                                                          copy_of(*instances[0]));
+         });
++
++        present[idx].store(true, std::memory_order_release);
+     }
+ 
+     void prepare_replicate_from(LargePagePtr<T>&& source) {
+@@ -1640,6 +1640,9 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+             assert(cfg.num_numa_nodes() == 1);
+             instances.emplace_back(contentId, get_discriminator(0), init);
+         }
++
++        present    = std::vector<std::atomic<bool>>(instances.size());
++        present[0] = has_value();
+     }
+ };
  
 diff --git a/src/position.cpp b/src/position.cpp
 index ea0bd4f5b..5b0de6be4 100644
@@ -4071,96 +4140,6 @@ index 1e4580f4b..00d125f7b 100644
      Value                bestPreviousAverageScore;
      bool                 stopOnPonderhit;
  
-diff --git a/src/shm.h b/src/shm.h
-index e20eca757..5240b7daf 100644
---- a/src/shm.h
-+++ b/src/shm.h
-@@ -24,12 +24,14 @@
- #include <cstddef>
- #include <cstdint>
- #include <cstring>
-+#include <filesystem>
- #include <functional>
- #include <iostream>
- #include <memory>
- #include <new>
- #include <optional>
- #include <string>
-+#include <system_error>
- #include <type_traits>
- #include <utility>
- #include <variant>
-@@ -43,6 +45,7 @@
- #include "types.h"
- 
- #include "memory.h"
-+#include "misc.h"
- 
- #if defined(_WIN32)
- 
-@@ -88,18 +91,17 @@ namespace Stockfish {
- 
- // argv[0] CANNOT be used because we need to identify the executable.
- // argv[0] contains the command used to invoke it, which does not involve the full path.
--// Just using a path is not fully resilient either, as the executable could
--// have changed if it wasn't locked by the OS. Ideally we would hash the executable
--// but it's not really that important at this point.
--// If the path is longer than 4095 bytes the hash will be computed from an unspecified
--// amount of bytes of the path; in particular it can a hash of an empty string.
-+// If the path is longer than 4095 characters it is cut off at an unspecified place; in particular
-+// it can be empty.
- 
--inline std::string getExecutablePathHash() {
--    char  executable_path[4096] = {0};
--    usize path_length           = 0;
-+inline std::filesystem::path getExecutablePath() {
-+    constexpr usize MaxPathLength = 4096;
-+
-+    std::filesystem::path::value_type executable_path[MaxPathLength] = {0};
-+    usize                             path_length                    = 0;
- 
- #if defined(_WIN32)
--    path_length = GetModuleFileNameA(NULL, executable_path, sizeof(executable_path));
-+    path_length = GetModuleFileNameW(NULL, executable_path, DWORD(MaxPathLength));
- 
- #elif defined(__APPLE__)
-     u32 size = sizeof(executable_path);
-@@ -143,7 +145,25 @@ inline std::string getExecutablePathHash() {
- #endif
- 
-     // In case of any error the path will be empty.
--    return std::string(executable_path, path_length);
-+    return std::filesystem::path(executable_path, executable_path + path_length);
-+}
-+
-+// The path alone does not tell which executable is running, as another build may have taken the
-+// place of the one that was started. So its size and the time of its last change count as well. They
-+// are read only once, for the same reason. If that fails, the path has to do.
-+inline usize getExecutableHash() {
-+    static const usize hash = [] {
-+        const std::filesystem::path path = getExecutablePath();
-+        std::error_code             ec;
-+
-+        usize h = std::filesystem::hash_value(path);
-+        hash_combine(h, usize(std::filesystem::file_size(path, ec)));
-+        hash_combine(h,
-+                     usize(std::filesystem::last_write_time(path, ec).time_since_epoch().count()));
-+        return h;
-+    }();
-+
-+    return hash;
- }
- 
- enum class SystemWideSharedConstantAllocationStatus {
-@@ -531,7 +551,7 @@ struct SystemWideSharedConstant {
-     // whether it succeeded. If it did not, the constant is left empty.
-     template<typename InitFunc>
-     SystemWideSharedConstant(usize content_id, usize discriminator, InitFunc&& init) {
--        usize executable_hash = hash_string(getExecutablePathHash());
-+        usize executable_hash = getExecutableHash();
- 
-         char buf[1024];
-         std::snprintf(buf, sizeof(buf), "Local\\sf_%zu$%zu$%zu", content_id, executable_hash,
 diff --git a/src/types.h b/src/types.h
 index e465e4ab5..4587091fd 100644
 --- a/src/types.h

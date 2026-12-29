@@ -1,1 +1,1 @@
-msvc iwyu mingw mac arm
+msvc iwyu mingw mac
