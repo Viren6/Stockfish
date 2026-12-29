@@ -1,8 +1,9 @@
-smaller base ubuntu-24.04
-smaller base ubuntu-24.04
-smaller base ubuntu-24.04
-smaller base ubuntu-24.04
-smaller base ubuntu-24.04
-smaller base ubuntu-24.04
-smaller base ubuntu-24.04-arm
-smaller base ubuntu-24.04-arm
+on_demand before ubuntu-24.04
+on_demand before ubuntu-24.04
+on_demand before ubuntu-24.04
+on_demand before ubuntu-24.04
+on_demand before ubuntu-24.04
+on_demand before ubuntu-24.04
+on_demand before ubuntu-24.04-arm
+on_demand before ubuntu-24.04-arm
+on_demand before macos-15
