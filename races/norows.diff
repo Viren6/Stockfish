@@ -1038,10 +1038,10 @@ index 6e92c5344..d8b213f21 100644
      const Square ksq = pos.square<KING>(us);
      Bitboard     target;
 diff --git a/src/movepick.cpp b/src/movepick.cpp
-index eb35ab211..4abeac0b5 100644
+index eb35ab211..68c11891c 100644
 --- a/src/movepick.cpp
 +++ b/src/movepick.cpp
-@@ -403,6 +403,58 @@ void partial_insertion_sort(ExtMove* begin, ExtMove* end, int limit) {
+@@ -403,6 +403,72 @@ void partial_insertion_sort(ExtMove* begin, ExtMove* end, int limit) {
          }
  }
  
@@ -1051,7 +1051,14 @@ index eb35ab211..4abeac0b5 100644
 +    using PawnRow = MultiArray<StatsEntry<i16, 8192, true>, SQUARE_NB>;
 +
 +   public:
++#ifdef USE_AVX512
 +    int at(PieceType pt, Square s) const { return rows[pt][s]; }
++#else
++    int at(PieceType pt, Square s) const {
++        const auto& r = of[pt];
++        return 2 * (*r.ph)[s] + (*r.c0)[s] + (*r.c1)[s] + (*r.c2)[s] + (*r.c3)[s] + (*r.c5)[s];
++    }
++#endif
 +
 +    void sum(PieceType      pt,
 +             const PawnRow& ph,
@@ -1088,19 +1095,26 @@ index eb35ab211..4abeac0b5 100644
 +            _mm512_store_si512(&rows[pt][32 * i + 16], _mm512_permutex2var_epi64(lo, second, hi));
 +        }
 +#else
-+        for (int s = 0; s < SQUARE_NB; ++s)
-+            rows[pt][s] = 2 * ph[s] + c0[s] + c1[s] + c2[s] + c3[s] + c5[s];
++        of[pt] = {&ph, &c0, &c1, &c2, &c3, &c5};
 +#endif
 +    }
 +
 +   private:
++#ifdef USE_AVX512
 +    alignas(64) int rows[KING + 1][SQUARE_NB];
++#else
++    struct Rows {
++        const PawnRow* ph;
++        const Row *    c0, *c1, *c2, *c3, *c5;
++    };
++    Rows of[KING + 1];
++#endif
 +};
 +
  }  // namespace
  
  
-@@ -470,18 +522,31 @@ ExtMove* MovePicker::generate_and_score() {
+@@ -470,18 +536,31 @@ ExtMove* MovePicker::generate_and_score() {
          threatByLesser[KING]  = 0;
      }
  
@@ -1138,7 +1152,7 @@ index eb35ab211..4abeac0b5 100644
      const auto* lph =
        Type == QUIETS && ply < LOW_PLY_HISTORY_SIZE ? &(*lowPlyHistory)[ply] : nullptr;
  
-@@ -506,13 +571,7 @@ ExtMove* MovePicker::generate_and_score() {
+@@ -506,13 +585,7 @@ ExtMove* MovePicker::generate_and_score() {
              // Use a local accumulator to eliminate redundant stores to m.value
  
              // histories
