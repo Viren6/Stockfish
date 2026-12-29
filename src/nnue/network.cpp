@@ -249,10 +249,7 @@ void Network::load_internal(const fs::path& evalfilePath, EvalFile& evalFile) {
     // C++ way to prepare a buffer for a memory stream
     class MemoryBuffer: public std::basic_streambuf<char> {
        public:
-        MemoryBuffer(char* p, usize n) {
-            setg(p, p, p + n);
-            setp(p, p + n);
-        }
+        MemoryBuffer(char* p, usize n) { setg(p, p, p + n); }
     };
 
 #ifdef UNIVERSAL_BINARY_MACOS_X86_SLICE
@@ -279,13 +276,8 @@ void Network::load_internal(const fs::path& evalfilePath, EvalFile& evalFile) {
         }
 }
 
-
-void Network::initialize() { initialized = true; }
-
-
 bool Network::load(std::istream& stream) {
-    initialize();
-
+    initialized = true;
     return read_parameters(stream);
 }
 

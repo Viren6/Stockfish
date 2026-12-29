@@ -415,6 +415,11 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
     static_assert(sign == +1 || sign == -1);
     [[maybe_unused]] auto* column = reinterpret_cast<const vec_i8_t*>(data);
         #ifdef USE_NEON
+            #if defined(__APPLE__) && defined(USE_NEON_DOTPROD)
+    constexpr IndexType Lookahead = 2 * Tiling::TileHeight;
+    if (j + Lookahead < Dimensions)
+        prefetch(data + Lookahead);
+            #endif
             #ifdef __GNUC__
     // One address for the whole tile instead of an index for each vector, so that the
     // weights can be loaded two vectors at a time
