@@ -309,7 +309,11 @@ void ThreadPool::start_thinking(const OptionsMap&  options,
     main_manager()->callsCnt               = 0;
 
     increaseDepth = true;
-    currentNet    = 0;
+
+    // Every second move of a game begins in the middle of the turn, so that short searches show
+    // the other nets, too
+    netOffset  = pos.game_ply() / 2 % 2 * (std::size(Eval::NetOfSlice) / 2) * Eval::NetSlice;
+    currentNet = Eval::uses_other_nets(threads.size()) ? Eval::net_at(netOffset) : 0;
 
     Search::RootMoves rootMoves;
 
