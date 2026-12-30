@@ -1401,6 +1401,7 @@ moves_loop:  // When in check, search starts here
     value = bestValue;
 
     int moveCount = 0;
+    int nearCount = 0;
 
     // Step 14. Loop through all legal moves until no moves remain
     // or a beta cutoff occurs.
@@ -1435,6 +1436,7 @@ moves_loop:  // When in check, search starts here
         newDepth = depth - 1;
 
         int r = reduction(improving, depth, moveCount);
+        r += 1024 * (int(nearCount > 2) + int(nearCount > 6));
 
         // Decrease reduction for PvNodes
         if (PvNode)
@@ -1720,6 +1722,7 @@ moves_loop:  // When in check, search starts here
             ss->reduction = newDepth - d;
             value         = r > 10300 ? -qsearch<NonPV>(pos, ss + 1, -(alpha + 1), -alpha)
                                       : -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, d, true);
+            nearCount += depth > 7 && !ss->inCheck && value > ss->staticEval - 40;
             ss->reduction = 0;
 
             // Do a full-depth search when reduced LMR search fails high
