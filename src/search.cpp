@@ -1637,6 +1637,12 @@ moves_loop:  // When in check, search starts here
                 extension = -3 - (cutNode && ttData.value >= beta);
         }
 
+        // Too shallow for the test above, but the entry promises more than the static value
+        else if (move == ttData.move && depth < 8 && ttData.bound == BOUND_LOWER
+                 && ttData.depth + 3 >= depth && ss->staticEval + 75 <= alpha && !ss->inCheck
+                 && !rootNode && !excludedMove && ss->ply < 2 * rootDepth)
+            extension = 1;
+
         u64 nodeCount = rootNode ? u64(nodes) : 0;
 
 #if defined(USE_NEON)
