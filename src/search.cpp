@@ -2147,7 +2147,8 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
         if (bestValue != -VALUE_INFINITE && !is_loss(bestValue))
         {
             // Futility pruning and moveCount pruning
-            if (!givesCheck && move.to_sq() != prevSq && futilityBase != -VALUE_INFINITE
+            if (!(moveCount == 1 && move == ttData.move && ttData.depth > DEPTH_QS) && !givesCheck
+                && move.to_sq() != prevSq && futilityBase != -VALUE_INFINITE
                 && !is_loss(futilityBase))
             {
                 if (moveCount > 2)
@@ -2172,7 +2173,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
             }
 
             // Skip non-captures
-            if (!capture)
+            if (!capture && !(moveCount == 1 && move == ttData.move && ttData.depth > DEPTH_QS))
                 continue;
 
             prefetch_entry(pos, move);
