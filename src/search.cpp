@@ -1278,7 +1278,12 @@ Value Search::Worker::search(
           - divide<1024>((2790 * improving + 316 * opponentWorsening) * futilityMult)
           + divide<187260>(std::abs(correctionValue));
 
-        if (eval - futilityMargin >= beta && !excludedMove)
+        // The inner half of the border
+        const bool scarce = depth >= 4 && !excludedMove && eval - futilityMargin >= beta
+                         && eval - futilityMargin < beta + futilityMult / 2;
+        depth -= 2 * scarce;
+
+        if (!scarce && eval - futilityMargin >= beta && !excludedMove)
             return divide<1024>(702 * beta + 322 * eval);
     }
 
