@@ -928,6 +928,7 @@ void Search::Worker::look_for_better_move() {
 
 // Reset histories, usually before a new game
 void Search::Worker::clear() {
+    hitsNow = hitsLong = i64(1) << 31;
     mainHistory.fill(-5);
     captureHistory.fill(-731);
 
@@ -1079,6 +1080,11 @@ Value Search::Worker::search(
     assert(ttHit || (ttData.move == Move::none() && ttData.value == VALUE_NONE));
 
     ss->ttHit            = ttHit;
+    {
+        const i64 hit = i64(ttHit) << 32;
+        hitsNow += (hit - hitsNow) / 4096;
+        hitsLong += (hit - hitsLong) / 262144;
+    }
     ss->singular         = false;
     ttData.move          = rootNode ? rootMoves[pvIdx].pv[0] : ttData.move;
     ss->plan             = ttData.move;
@@ -1287,7 +1293,7 @@ Value Search::Worker::search(
         // Odd threads reduce one ply less
         Depth R = 7 + divide<3>(depth)
                 + std::clamp(divide<261>(ss->staticEval - beta), 0, ss->ply / 2)
-                - int(threadIdx & 1);
+                - int(threadIdx & 1) - (hitsNow > hitsLong + (i64(1) << 27));
         R -= seekMate * R / 2;
         do_null_move(pos, ss);
 
