@@ -60,6 +60,9 @@ struct alignas(64) StateInfo {
 
     // Recomputed by every move, but read together with the fields above
     Piece capturedPiece;
+
+    // One bit for each color and each color of squares with a bishop on it
+    u8    bishopBits;
     i16   repetition;
 
     // The placements either side has left since the last irreversible move, one bit each
@@ -166,6 +169,7 @@ class Position {
     Key prefetch_key(Move m) const;
     Key key_after(Move m);
     Key material_key() const;
+    Key bishops_key() const;
     int net_stack() const;
     int net_block(Color perspective) const;
 
@@ -406,6 +410,11 @@ inline bool Position::may_repeat() const {
 inline Key Position::pawn_key() const { return st->pawnKey ^ sideToMove; }
 
 inline Key Position::material_key() const { return st->materialKey; }
+
+// The kinds of bishops on the board, spread over the bits that choose a row of a table
+inline Key Position::bishops_key() const {
+    return (Key(st->bishopBits) * 0x9E3779B97F4A7C15ULL) >> 40;
+}
 
 inline int Position::net_stack() const { return st->netStack[sideToMove]; }
 

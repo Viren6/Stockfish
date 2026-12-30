@@ -651,6 +651,11 @@ void Position::set_material_info() const {
     const bool heavy    = pieces(ROOK, QUEEN);
     st->netBlock[WHITE] = bQueen ? 2 : heavy;
     st->netBlock[BLACK] = wQueen ? 2 : heavy;
+
+    constexpr Bitboard DarkSquares = 0xAA55AA55AA55AA55ULL;
+    const Bitboard     wBishops = pieces(WHITE, BISHOP), bBishops = pieces(BLACK, BISHOP);
+    st->bishopBits = bool(wBishops & DarkSquares) + 2 * bool(wBishops & ~DarkSquares)
+                   + 4 * bool(bBishops & DarkSquares) + 8 * bool(bBishops & ~DarkSquares);
 }
 
 Key Position::compute_material_key() const {
