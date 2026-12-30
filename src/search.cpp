@@ -1460,7 +1460,8 @@ moves_loop:  // When in check, search starts here
         {
             // Skip quiet moves if movecount exceeds our threshold
             // (moveCount >= (3 + depth * depth) / (2 - improving), without the division)
-            mp.skip_quiet_moves((moveCount + 1) * (2 - improving) > 3 + depth * depth);
+            mp.skip_quiet_moves((moveCount - int(capturesSearched.size()) + 1) * (2 - improving)
+                                > 3 + depth * depth);
 
             if (2 * (moveCount + 1) * (2 - improving) > 3 + depth * depth
                 && ss->ply + depth > rootDepth + 4)
