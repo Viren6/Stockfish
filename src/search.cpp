@@ -1285,7 +1285,8 @@ Value Search::Worker::search(
     // reduced search of the position before the first of the two, so it finds the
     // zugzwangs that a verification search would look for
     if (((cutNode && beta >= -2028
-          && ss->staticEval + 50 * ss->priorNMPFailHigh >= beta - 14 * depth - 46 * improving + 368)
+          && ss->staticEval + 50 * ss->priorNMPFailHigh + (eval - beta) / 4
+               >= beta - 14 * depth - 46 * improving + 368)
          || ((ss - 1)->currentMove == Move::null() && (ss - 2)->currentMove != Move::null()
              && !is_loss(beta)))
         && !(ttData.move && depth >= 6 + ss->ttPv && is_valid(ttData.value)
