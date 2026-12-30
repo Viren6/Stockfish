@@ -1621,6 +1621,11 @@ moves_loop:  // When in check, search starts here
             {
                 ttMoveHistory << -396 - 102 * depth;
 
+                // The quiet hash move was not needed
+                if (!ttCapture)
+                    update_quiet_histories(pos, ss, *this, move,
+                                           -std::min(968 * depth - 235, 2244));
+
                 if (!ss->inCheck && value > ss->staticEval)
                 {
                     const int bonus =
