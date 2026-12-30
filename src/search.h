@@ -388,9 +388,6 @@ class Worker {
     int  openCount = 0, restartPly = 0;
     bool restarted = false;
 
-    // Share of the positions found in the hash table, over some 4,000 and some 260,000 nodes
-    i64 hitsNow = 0, hitsLong = 0;
-
     // Number of nodes from which the next look is due, and the same for every node to read: all ones
     // while there is nothing to look for
     u64 nextLook = 0, lookFrom = NEVER;
@@ -408,6 +405,9 @@ class Worker {
 
     Tablebases::Config tbConfig;
     int                selDepth;
+
+    // Share of the nodes that the hash table knew, as running means over 4096 and 262144 nodes
+    i64                hitsNow = 0, hitsLong = 0;
     Depth              rootDepth;
     bool               seekMate = false;
 

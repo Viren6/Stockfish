@@ -1079,12 +1079,11 @@ Value Search::Worker::search(
 
     assert(ttHit || (ttData.move == Move::none() && ttData.value == VALUE_NONE));
 
+    const i64 knownNow = i64(ttHit) << 32;
+    hitsNow += (knownNow - hitsNow) / 4096;
+    hitsLong += (knownNow - hitsLong) / 262144;
+
     ss->ttHit            = ttHit;
-    {
-        const i64 hit = i64(ttHit) << 32;
-        hitsNow += (hit - hitsNow) / 4096;
-        hitsLong += (hit - hitsLong) / 262144;
-    }
     ss->singular         = false;
     ttData.move          = rootNode ? rootMoves[pvIdx].pv[0] : ttData.move;
     ss->plan             = ttData.move;
@@ -1711,6 +1710,9 @@ moves_loop:  // When in check, search starts here
             r -= divide<4096>(ss->statScore * 429);
             if (ttData.bound == BOUND_LOWER)
                 r -= 700;
+
+            // Less reduction while the hash table knows more nodes than on average
+            r -= 1024 * (hitsNow > hitsLong + (i64(1) << 27));
 
             // Scale up reductions for expected ALL nodes
             r += allNode * all_node_reduction(r, depth);
