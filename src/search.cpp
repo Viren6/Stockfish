@@ -498,6 +498,7 @@ bool Search::Worker::iterative_deepening() {
     {
         (ss - i)->continuationCorrectionHistory = &continuationCorrectionHistory[NO_PIECE][0];
         (ss - i)->staticEval                    = VALUE_NONE;
+        (ss - i)->singular                      = false;
     }
 
     for (int i = 0; i <= MAX_PLY + 2; ++i)
@@ -1074,6 +1075,7 @@ Value Search::Worker::search(
     assert(ttHit || (ttData.move == Move::none() && ttData.value == VALUE_NONE));
 
     ss->ttHit            = ttHit;
+    ss->singular         = false;
     ttData.move          = rootNode ? rootMoves[pvIdx].pv[0] : ttData.move;
     ttData.value         = value_from_tt(ttData.value, ss->ply, pos.rule50_count());
     ss->ttPv             = PvNode || ttData.is_pv;
@@ -1427,6 +1429,7 @@ moves_loop:  // When in check, search starts here
         if (PvNode)
             (ss + 1)->pv = nullptr;
 
+        ss->singular           = false;
         extension              = 0;
         const Piece movedPiece = pos.moved_piece(move);
         const bool  givesCheck = pos.gives_check(move);
@@ -1581,8 +1584,10 @@ moves_loop:  // When in check, search starts here
                 doubleMargin += divide<64>(surprise * 80) + 2 - 131 * sd / (sd + 3);
                 tripleMargin += divide<64>(surprise * 65) + 1 - 63 * sd / (sd + 5);
 
-                extension = std::max(0, 1 + (value < singularBeta - doubleMargin)
-                                          + (value < singularBeta - tripleMargin));
+                // One more ply if the move before was singular, too
+                extension = 1 + (value < singularBeta - doubleMargin)
+                          + (value < singularBeta - tripleMargin) + (ss - 1)->singular;
+                ss->singular = true;
 
                 depth++;
             }
