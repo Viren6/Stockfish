@@ -824,7 +824,7 @@ Move MovePicker::select(Pred filter) {
 // a function of its own, so that next_move() has to save one register only.
 sf_never_inline Move MovePicker::good_capture() {
     return select([&](Move m, int score) {
-        if (pos.see_ge(m, divide<18>(-score)))
+        if (pos.see_ge(m, divide<18>(-score) + 200 * (m.type_of() == NORMAL)))
             return true;
         badCaptures[badCount++] = m;
         return false;
