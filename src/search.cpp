@@ -1461,6 +1461,28 @@ moves_loop:  // When in check, search starts here
     int moveCount = 0;
     int nearCount = 0;
 
+    // What the limits of all moves of this node share, added up once, and again when the depth or alpha changes
+    Value      captureBase, futilityBase;
+    int        historyLimit;
+    int        quietBase, reductionBase;
+    const auto work_out = [&, &ttData = ttData]() __attribute__((always_inline)) {
+        captureBase  = ss->staticEval + 234;
+        futilityBase = ss->staticEval + 152 + 86 * (ss->staticEval > alpha);
+        historyLimit = -4346 * depth;
+        quietBase    = alpha == -VALUE_INFINITE || is_decisive(alpha)
+                       ? 0
+                       : 3 * std::clamp(alpha - eval, -64, 96);
+        reductionBase =
+          (ss->ply - depth) * 1024 / std::max(ss->ply + depth, 1) + 696
+          + cutNode * (4267 + 1031 * !ttData.move) + 1057 * ttCapture
+          - divide<25622>(std::abs(correctionValue))
+          - ss->ttPv
+              * (PvNode * 986 + 3188 + (is_valid(ttData.value) && ttData.value > alpha) * 889
+                 + (ttData.depth >= depth) * (834 + cutNode * 933))
+          - (ttData.bound == BOUND_LOWER) * 700;
+    };
+    work_out();
+
     // Step 14. Loop through all legal moves until no moves remain
     // or a beta cutoff occurs.
     while ((move = mp.next_move()) != Move::none())
@@ -1534,8 +1556,8 @@ moves_loop:  // When in check, search starts here
                 // Futility pruning for captures
                 if (!givesCheck && lmrDepth < 8)
                 {
-                    Value futilityValue = ss->staticEval + 234 + 238 * lmrDepth
-                                        + PieceValue[capturedPiece] + divide<1024>(117 * captHist);
+                    Value futilityValue = captureBase + 238 * lmrDepth + PieceValue[capturedPiece]
+                                        + divide<1024>(117 * captHist);
 
                     // What is missing to alpha has to be won in the exchange
                     if (move.type_of() == NORMAL && futilityValue > alpha
@@ -1562,7 +1584,7 @@ moves_loop:  // When in check, search starts here
                                + 1012 * moveHistories->pawn_entry(pos)[movedPiece][move.to_sq()]);
 
                 // Continuation history based pruning
-                if (history < -4346 * depth)
+                if (history < historyLimit)
                     continue;
 
                 history += divide<32>(69 * mainHistory[us][move.raw()]);
@@ -1570,9 +1592,8 @@ moves_loop:  // When in check, search starts here
                 // (*Scaler): Generally, lower divisors scale well
                 lmrDepth += lmr_history(history, depth);
 
-                Value futilityValue = ss->staticEval + 112 * lmrDepth
-                                    + 86 * (ss->staticEval > alpha)
-                                    + 90 * (bestValue < ss->staticEval - 14) + 152;
+                Value futilityValue =
+                  futilityBase + 112 * lmrDepth + 90 * (bestValue < ss->staticEval - 14);
 
                 // Futility pruning: parent node
                 // (*Scaler): Generally, more frequent futility pruning scales well
@@ -1634,6 +1655,7 @@ moves_loop:  // When in check, search starts here
             u64 nodesBefore  = nodes;
             value = search<NonPV>(pos, ss, singularBeta - 1, singularBeta, singularDepth, cutNode);
             ss->excludedMove = Move::none();
+            work_out();
             // The search without the hash move has counted on in this entry
             if (ss->moveCount != moveCount)
                 ss->moveCount = moveCount;
@@ -1670,6 +1692,7 @@ moves_loop:  // When in check, search starts here
                 ss->singular = true;
 
                 depth++;
+                work_out();
             }
 
             // Multi-cut pruning
@@ -1736,27 +1759,10 @@ moves_loop:  // When in check, search starts here
 
         if (PvNode || depth > 1)
         {
-            // Decrease reduction for PvNodes (*Scaler)
-            if (ss->ttPv)
-                r -= 3188 + PvNode * 986 + (is_valid(ttData.value) && ttData.value > alpha) * 889
-                   + (ttData.depth >= depth) * (834 + cutNode * 933);
-
-            // Base reduction offset to compensate for other tweaks
-            r += 696;
-
-            r += (ss->ply - depth) * 1024 / std::max(ss->ply + depth, 1);
+            // What is the same for all moves of this node
+            r += reductionBase;
 
             r -= moveCount * 70;
-            r -= divide<25622>(std::abs(correctionValue));
-
-            // Many of the conditions below hold about every second time, and an unpredictable
-            // branch takes longer than what it leaves out. So they are factors.
-
-            // Increase reduction for cut nodes
-            r += cutNode * (4267 + 1031 * !ttData.move);
-
-            // Increase reduction if ttMove is a capture
-            r += 1057 * ttCapture;
 
             // Increase reduction if next ply has a lot of fail high
             const int cutoffs = (ss + 1)->cutoffCnt;
@@ -1775,14 +1781,11 @@ moves_loop:  // When in check, search starts here
                                + 1160 * (*(ss - 1)->continuationHistory)[movedPiece][move.to_sq()]
                                + 1082 * (*(ss - 2)->continuationHistory)[movedPiece][move.to_sq()]);
 
-                if (alpha != -VALUE_INFINITE && !is_decisive(alpha))
-                    r += 3 * std::clamp(alpha - eval, -64, 96);
+                r += quietBase;
             }
 
             // Decrease/increase reduction for moves with a good/bad history
             r -= divide<4096>(ss->statScore * 429);
-            if (ttData.bound == BOUND_LOWER)
-                r -= 700;
 
             // Less reduction while the hash table knows more nodes than on average
             r -= 1024 * (hitsNow > hitsLong + (i64(1) << 27));
@@ -1964,6 +1967,7 @@ moves_loop:  // When in check, search starts here
 
                     assert(depth > 0);
                     alpha = value;  // Update alpha here!
+                    work_out();
                 }
                 else
                 {
