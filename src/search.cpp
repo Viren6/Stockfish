@@ -1376,6 +1376,13 @@ Value Search::Worker::search(
 
             if (value >= probCutBeta)
             {
+                // The early quiet move before has let this capture happen
+                if (prevSq != SQ_NONE && !priorCapture && (ss - 1)->moveCount < 5 && !excludedMove)
+                {
+                    update_continuation_histories(ss - 1, pos.piece_on(prevSq), prevSq,
+                                                  -std::min(120 * depth, 1400));
+                    mainHistory[~us][(ss - 1)->currentMove.raw()] << -std::min(120 * depth, 1400);
+                }
                 // Save ProbCut data into transposition table
                 ttWriter.write(posKey, value_to_tt(value, ss->ply), ss->ttPv, BOUND_LOWER,
                                probCutDepth + 1, move, unadjustedStaticEval, tt.generation());
