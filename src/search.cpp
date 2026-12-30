@@ -1460,6 +1460,7 @@ moves_loop:  // When in check, search starts here
 
     int moveCount = 0;
     int nearCount = 0;
+    int nearReduction = 0;
 
     // What the limits of all moves of this node share, added up once, and again when the depth or alpha changes
     Value      captureBase, futilityBase;
@@ -1522,7 +1523,7 @@ moves_loop:  // When in check, search starts here
         newDepth = depth - 1;
 
         int r = reduction(improving, depth, moveCount);
-        r += 1024 * (int(nearCount > 2) + int(nearCount > 6));
+        r += nearReduction;
 
         // Decrease reduction for PvNodes
         if (PvNode)
@@ -1817,7 +1818,9 @@ moves_loop:  // When in check, search starts here
             ss->reduction = newDepth - d;
             value         = r > 10300 ? -qsearch<NonPV>(pos, ss + 1, -(alpha + 1), -alpha)
                                       : -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, d, true);
-            nearCount += depth > 7 && !ss->inCheck && value > ss->staticEval - 40;
+            if (depth > 7 && !ss->inCheck && value > ss->staticEval - 40
+                && (++nearCount == 3 || nearCount == 7))
+                nearReduction += 1024;
             ss->reduction = 0;
 
             // Do a full-depth search when reduced LMR search fails high
