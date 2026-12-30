@@ -1490,6 +1490,12 @@ moves_loop:  // When in check, search starts here
                     Value futilityValue = ss->staticEval + 234 + 238 * lmrDepth
                                         + PieceValue[capturedPiece] + divide<1024>(117 * captHist);
 
+                    // What is missing to alpha has to be won in the exchange
+                    if (move.type_of() == NORMAL && futilityValue > alpha
+                        && futilityValue - PieceValue[capturedPiece] < alpha
+                        && !pos.see_ge(move, alpha - (futilityValue - PieceValue[capturedPiece])))
+                        continue;
+
                     if (futilityValue <= alpha)
                         continue;
                 }
