@@ -1541,6 +1541,10 @@ moves_loop:  // When in check, search starts here
         {
             int singularMargin = divide<1024>(947 * depth + 970 * (ss->ttPv && !PvNode) * depth);
 
+            // Smaller when the entry in the hash table is much deeper than this node
+            if (ttData.depth >= depth + 2)
+                singularMargin = divide<11>(singularMargin * 9);
+
             Value singularBeta  = ttData.value - singularMargin;
             Depth singularDepth = (newDepth - 1) / 2;
 
