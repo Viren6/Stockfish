@@ -1709,7 +1709,7 @@ moves_loop:  // When in check, search starts here
         }
 
         // Apply the computed LMR
-        if (depth >= 2 && moveCount > 1)
+        if (depth >= 2 && moveCount > 1 && !(depth == 2))
         {
             // In general we want to cap the LMR depth search at newDepth, but when
             // reduction is negative, we allow this move a limited search extension
