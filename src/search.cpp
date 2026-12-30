@@ -1677,14 +1677,6 @@ moves_loop:  // When in check, search starts here
                                + 1160 * (*(ss - 1)->continuationHistory)[movedPiece][move.to_sq()]
                                + 1082 * (*(ss - 2)->continuationHistory)[movedPiece][move.to_sq()]);
 
-                // In check: half of the main history, and only the last move
-                if (ss->inCheck)
-                    ss->statScore =
-                      divide<1024>(1118 * mainHistory[us][move.raw()]
-                                   + 1160
-                                       * (*(ss - 1)->continuationHistory)[movedPiece][move.to_sq()])
-                      + 500;
-
                 if (alpha != -VALUE_INFINITE && !is_decisive(alpha))
                     r += 3 * std::clamp(alpha - eval, -64, 96);
             }
