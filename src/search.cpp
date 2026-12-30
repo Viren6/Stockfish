@@ -1465,7 +1465,9 @@ moves_loop:  // When in check, search starts here
     Value      captureBase, futilityBase;
     int        historyLimit;
     int        quietBase, reductionBase;
+    int        pastHorizon;
     const auto work_out = [&, &ttData = ttData]() __attribute__((always_inline)) {
+        pastHorizon  = ss->ply + depth - rootDepth;
         captureBase  = ss->staticEval + 234;
         futilityBase = ss->staticEval + 152 + 86 * (ss->staticEval > alpha);
         historyLimit = -4346 * depth;
@@ -1543,12 +1545,11 @@ moves_loop:  // When in check, search starts here
             // (moveCount >= (3 + depth * depth) / (2 - improving), without the division)
             mp.skip_quiet_moves(soMany * (2 - improving) - !improving * (soMany / 2) > quietLimit);
 
-            if (2 * (moveCount + 1) * (2 - improving) > 3 + depth * depth
-                && ss->ply + depth > rootDepth + 4)
+            if (2 * (moveCount + 1) * (2 - improving) > 3 + depth * depth && pastHorizon > 4)
                 mp.skip_quiet_moves(true);
 
             // Reduced depth of the next LMR search, 2 plies more in long lines
-            int lmrDepth = newDepth - divide<1024>(r) + 2 * (ss->ply + depth > rootDepth + 8);
+            int lmrDepth = newDepth - divide<1024>(r) + 2 * (pastHorizon > 8);
 
             if (capture || givesCheck)
             {
