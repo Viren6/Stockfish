@@ -97,8 +97,8 @@ struct alignas(64) Stack {
     int                       statScore;
     Value                     evalRecord;
     u16                       cutoffCnt;
-    i16                       ply;
-    i16                       moveCount;
+    u8                        ply;
+    u8                        moveCount;
     i16                       reduction;
     i16                       priorNMPFailHigh;
     bool                      inCheck;
@@ -107,6 +107,7 @@ struct alignas(64) Stack {
     bool                      followPV;
     bool                      bestFromTheBack;
     bool                      singular;
+    Move                      plan;
 };
 
 static_assert(sizeof(Stack) == 64);

@@ -1080,6 +1080,7 @@ Value Search::Worker::search(
     ss->ttHit            = ttHit;
     ss->singular         = false;
     ttData.move          = rootNode ? rootMoves[pvIdx].pv[0] : ttData.move;
+    ss->plan             = ttData.move;
     ttData.value         = value_from_tt(ttData.value, ss->ply, pos.rule50_count());
     ss->ttPv             = PvNode || ttData.is_pv;
     const bool ttCapture = ttData.move && pos.capture_stage(ttData.move);
@@ -1925,6 +1926,7 @@ moves_loop:  // When in check, search starts here
         int bonusScale = -235;
         bonusScale -= divide<109>((ss - 1)->statScore);
         bonusScale += std::min(59 * depth, 431);
+        bonusScale += 200 * ((ss - 1)->plan == (ss - 1)->currentMove);
 
         // The move came late, the value fell well below the static value here, and below the one of
         // the node before: a bonus for each combination of the three
