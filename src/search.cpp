@@ -1553,6 +1553,8 @@ moves_loop:  // When in check, search starts here
 
             Value singularBeta  = ttData.value - singularMargin;
             Depth singularDepth = (newDepth - 1) / 2;
+            if (ss->ply + depth <= rootDepth + 8)
+                singularDepth = std::max(singularDepth - 2, 1);
 
             ss->excludedMove = move;
             u64 nodesBefore  = nodes;
