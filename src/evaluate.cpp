@@ -41,7 +41,7 @@ static Value scale_evaluation(Value nnue, const Position& pos) {
 
     // Scale the evaluation by total material
     int material = 521 * pos.count<PAWN>() + pos.non_pawn_material();
-    v += i64(material) * v / 90649;
+    v += i64(material) * v / 97565;
 
     // Damp down the evaluation linearly when shuffling
     v -= v * pos.rule50_count() / 189;

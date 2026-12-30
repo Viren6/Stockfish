@@ -148,14 +148,22 @@ int correction_value(const Worker& w, const Position& pos, const Stack* const ss
     return 14120 * pcv + 9650 * micv + 12401 * (wnpcv + bnpcv) + cntcv;
 }
 
+// 1 / (131072 - 2578 * max(depth - 16, 0)) in units of 2^-47, rounded up: the static value of a deep node
+// gets more of its correction. As exact as a division, and much faster
+constexpr auto CorrectionScale = [] {
+    std::array<i64, 33> scale{};
+    for (int d = 0; d <= 32; ++d)
+        scale[d] = (i64(1) << 47) / (131072 - 2578 * std::max(d - 16, 0)) + 1;
+    return scale;
+}();
+
 // Add correctionHistory value to raw staticEval and guarantee evaluation
 // does not hit the tablebase range.
-Value to_corrected_static_eval(const Value v, const int cv) {
+Value to_corrected_static_eval(const Value v, const int cv, const Depth depth) {
     // In long searches the networks overrate the right to move a little
     constexpr int Tempo = 10;
-
-    return std::clamp(v - Tempo + divide<131072>(cv), VALUE_TB_LOSS_IN_MAX_PLY + 1,
-                      VALUE_TB_WIN_IN_MAX_PLY - 1);
+    return std::clamp(v - Tempo + int((cv * CorrectionScale[std::min(depth, 32)]) >> 47) + (cv < 0),
+                      VALUE_TB_LOSS_IN_MAX_PLY + 1, VALUE_TB_WIN_IN_MAX_PLY - 1);
 }
 
 bool supports_eval_adjustment(const TTData& ttData, Value staticEval) {
@@ -1108,7 +1116,7 @@ Value Search::Worker::search(
     {
         // Never assume anything about values stored in TT
         unadjustedStaticEval = is_valid(ttData.eval) ? ttData.eval : evaluate(pos);
-        ss->staticEval       = to_corrected_static_eval(unadjustedStaticEval, correctionValue);
+        ss->staticEval = to_corrected_static_eval(unadjustedStaticEval, correctionValue, depth);
         // ttValue can be used as a better position evaluation
         eval = supports_eval_adjustment(ttData, ss->staticEval) && !(ttData.depth < depth - 6)
                ? ttData.value
@@ -2191,7 +2199,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
 
         // At the leaves the networks overrate the right to move a little
         const Value leafEval = unadjustedStaticEval - 10;
-        ss->staticEval       = to_corrected_static_eval(leafEval, correctionValue);
+        ss->staticEval       = to_corrected_static_eval(leafEval, correctionValue, 0);
 
         // ttValue can be used as a better position evaluation
         bestValue = supports_eval_adjustment(ttData, ss->staticEval) && !is_decisive(ttData.value)
