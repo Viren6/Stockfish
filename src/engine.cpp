@@ -62,7 +62,11 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
     network(load_default_network(networkFile)),
     otherNetworks{{{"Second network", {EvalFileDefaultName2, "EvalFile2", std::nullopt}},
                    {"Third network", {EvalFileDefaultName3, "EvalFile3", std::nullopt}},
-                   {"Fourth network", {EvalFileDefaultName4, "EvalFile4", std::nullopt}}}} {
+                   {"Fourth network", {EvalFileDefaultName4, "EvalFile4", std::nullopt}},
+                   {"Fifth network", {EvalFileDefaultName5, "EvalFile5", std::nullopt}},
+                   {"Sixth network", {EvalFileDefaultName6, "EvalFile6", std::nullopt}},
+                   {"Seventh network", {EvalFileDefaultName7, "EvalFile7", std::nullopt}},
+                   {"Eighth network", {EvalFileDefaultName8, "EvalFile8", std::nullopt}}}} {
 
     pos.set(StartFEN, false);
 

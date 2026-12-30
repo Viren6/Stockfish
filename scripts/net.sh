@@ -84,10 +84,18 @@ fetch_network EvalFileDefaultName || exit 1
 fetch_network EvalFileDefaultName2 || exit 1
 fetch_network EvalFileDefaultName3 || exit 1
 fetch_network EvalFileDefaultName4 || exit 1
+fetch_network EvalFileDefaultName5 || exit 1
+fetch_network EvalFileDefaultName6 || exit 1
+fetch_network EvalFileDefaultName7 || exit 1
+fetch_network EvalFileDefaultName8 || exit 1
 
 if [ "$1" = "0" ]; then
     dump_network EvalFileDefaultName universal/network_dump.inc
     dump_network EvalFileDefaultName2 universal/network_dump2.inc
     dump_network EvalFileDefaultName3 universal/network_dump3.inc
     dump_network EvalFileDefaultName4 universal/network_dump4.inc
+    dump_network EvalFileDefaultName5 universal/network_dump5.inc
+    dump_network EvalFileDefaultName6 universal/network_dump6.inc
+    dump_network EvalFileDefaultName7 universal/network_dump7.inc
+    dump_network EvalFileDefaultName8 universal/network_dump8.inc
 fi

@@ -47,7 +47,7 @@
 //     const unsigned char        gEmbeddedNNUEData[];  // a pointer to the embedded data
 //     const unsigned char *const gEmbeddedNNUEEnd;     // a marker to the end
 //     const unsigned int         gEmbeddedNNUESize;    // the size of the embedded file
-// and the others the same with NNUE2 to NNUE4. The first one has to stay the first in the file:
+// and the others the same with NNUE2 to NNUE8. The first one has to stay the first in the file:
 // universal/patch_x86_slice.sh looks for its first bytes, which are the same in most of the others.
 // Note that this does not work in Microsoft Visual Studio.
 #if !defined(UNIVERSAL_BINARY) && !defined(_MSC_VER) && !defined(NNUE_EMBEDDING_OFF)
@@ -55,6 +55,10 @@ INCBIN(EmbeddedNNUE, EvalFileDefaultName);
 INCBIN(EmbeddedNNUE2, EvalFileDefaultName2);
 INCBIN(EmbeddedNNUE3, EvalFileDefaultName3);
 INCBIN(EmbeddedNNUE4, EvalFileDefaultName4);
+INCBIN(EmbeddedNNUE5, EvalFileDefaultName5);
+INCBIN(EmbeddedNNUE6, EvalFileDefaultName6);
+INCBIN(EmbeddedNNUE7, EvalFileDefaultName7);
+INCBIN(EmbeddedNNUE8, EvalFileDefaultName8);
 #elif defined(UNIVERSAL_BINARY_MACOS_X86_SLICE)
 // Determined at runtime, see universal/nnue_embed.cpp
 extern const unsigned char* const gEmbeddedNNUEData;
@@ -65,6 +69,14 @@ const unsigned char               gEmbeddedNNUE3Data[1] = {0x0};
 const unsigned int                gEmbeddedNNUE3Size    = 0;
 const unsigned char               gEmbeddedNNUE4Data[1] = {0x0};
 const unsigned int                gEmbeddedNNUE4Size    = 0;
+const unsigned char               gEmbeddedNNUE5Data[1] = {0x0};
+const unsigned int                gEmbeddedNNUE5Size    = 0;
+const unsigned char               gEmbeddedNNUE6Data[1] = {0x0};
+const unsigned int                gEmbeddedNNUE6Size    = 0;
+const unsigned char               gEmbeddedNNUE7Data[1] = {0x0};
+const unsigned int                gEmbeddedNNUE7Size    = 0;
+const unsigned char               gEmbeddedNNUE8Data[1] = {0x0};
+const unsigned int                gEmbeddedNNUE8Size    = 0;
 #elif defined(UNIVERSAL_BINARY)
 extern const unsigned char gEmbeddedNNUEData[];
 extern const unsigned int  gEmbeddedNNUESize;
@@ -74,6 +86,14 @@ extern const unsigned char gEmbeddedNNUE3Data[];
 extern const unsigned int  gEmbeddedNNUE3Size;
 extern const unsigned char gEmbeddedNNUE4Data[];
 extern const unsigned int  gEmbeddedNNUE4Size;
+extern const unsigned char gEmbeddedNNUE5Data[];
+extern const unsigned int  gEmbeddedNNUE5Size;
+extern const unsigned char gEmbeddedNNUE6Data[];
+extern const unsigned int  gEmbeddedNNUE6Size;
+extern const unsigned char gEmbeddedNNUE7Data[];
+extern const unsigned int  gEmbeddedNNUE7Size;
+extern const unsigned char gEmbeddedNNUE8Data[];
+extern const unsigned int  gEmbeddedNNUE8Size;
 #else
 const unsigned char gEmbeddedNNUEData[1]  = {0x0};
 const unsigned int  gEmbeddedNNUESize     = 1;
@@ -83,6 +103,14 @@ const unsigned char gEmbeddedNNUE3Data[1] = {0x0};
 const unsigned int  gEmbeddedNNUE3Size    = 1;
 const unsigned char gEmbeddedNNUE4Data[1] = {0x0};
 const unsigned int  gEmbeddedNNUE4Size    = 1;
+const unsigned char gEmbeddedNNUE5Data[1] = {0x0};
+const unsigned int  gEmbeddedNNUE5Size    = 1;
+const unsigned char gEmbeddedNNUE6Data[1] = {0x0};
+const unsigned int  gEmbeddedNNUE6Size    = 1;
+const unsigned char gEmbeddedNNUE7Data[1] = {0x0};
+const unsigned int  gEmbeddedNNUE7Size    = 1;
+const unsigned char gEmbeddedNNUE8Data[1] = {0x0};
+const unsigned int  gEmbeddedNNUE8Size    = 1;
 #endif
 
 
@@ -261,7 +289,11 @@ void Network::load_internal(const fs::path& evalfilePath, EvalFile& evalFile) {
       {EvalFileDefaultName, gEmbeddedNNUEData, gEmbeddedNNUESize},
       {EvalFileDefaultName2, gEmbeddedNNUE2Data, gEmbeddedNNUE2Size},
       {EvalFileDefaultName3, gEmbeddedNNUE3Data, gEmbeddedNNUE3Size},
-      {EvalFileDefaultName4, gEmbeddedNNUE4Data, gEmbeddedNNUE4Size}};
+      {EvalFileDefaultName4, gEmbeddedNNUE4Data, gEmbeddedNNUE4Size},
+      {EvalFileDefaultName5, gEmbeddedNNUE5Data, gEmbeddedNNUE5Size},
+      {EvalFileDefaultName6, gEmbeddedNNUE6Data, gEmbeddedNNUE6Size},
+      {EvalFileDefaultName7, gEmbeddedNNUE7Data, gEmbeddedNNUE7Size},
+      {EvalFileDefaultName8, gEmbeddedNNUE8Data, gEmbeddedNNUE8Size}};
 
     for (const auto& [name, data, size] : embedded)
         if (evalfilePath == name)
