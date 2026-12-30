@@ -1592,6 +1592,9 @@ moves_loop:  // When in check, search starts here
             u64 nodesBefore  = nodes;
             value = search<NonPV>(pos, ss, singularBeta - 1, singularBeta, singularDepth, cutNode);
             ss->excludedMove = Move::none();
+            // The search without the hash move has counted on in this entry
+            if (ss->moveCount != moveCount)
+                ss->moveCount = moveCount;
 
             // The value of an aborted search teaches nothing
             if (restartPly)
