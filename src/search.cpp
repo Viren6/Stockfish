@@ -1458,9 +1458,12 @@ moves_loop:  // When in check, search starts here
         if (!rootNode && pos.non_pawn_material(us) && bestValue != -VALUE_INFINITE
             && !is_loss(bestValue))
         {
+            // Captures do not count here, and where the node does not improve the limit comes after two
+            // thirds of the moves
+            const int soMany = moveCount + 1 - int(capturesSearched.size());
             // Skip quiet moves if movecount exceeds our threshold
             // (moveCount >= (3 + depth * depth) / (2 - improving), without the division)
-            mp.skip_quiet_moves((moveCount - int(capturesSearched.size()) + 1) * (2 - improving)
+            mp.skip_quiet_moves(soMany * (2 - improving) - !improving * (soMany / 2)
                                 > 3 + depth * depth);
 
             if (2 * (moveCount + 1) * (2 - improving) > 3 + depth * depth
