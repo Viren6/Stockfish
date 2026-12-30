@@ -407,7 +407,7 @@ class Worker {
     std::unique_ptr<SearchManager> manager;
 
     Tablebases::Config tbConfig;
-    int                selDepth, nmpMinPly;
+    int                selDepth;
     Depth              rootDepth;
     bool               seekMate = false;
 

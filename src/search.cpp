@@ -1282,13 +1282,15 @@ Value Search::Worker::search(
             return divide<1024>(702 * beta + 322 * eval);
     }
 
-    // Step 10. Null move search with verification search
-    if (cutNode
-        && ss->staticEval + 50 * ss->priorNMPFailHigh >= beta - 14 * depth - 46 * improving + 368
-        && !excludedMove && pos.non_pawn_material(us) && ss->ply >= nmpMinPly && beta >= -2028)
+    // Step 10. Null move search. A null move may answer a null move: the answer is a
+    // reduced search of the position before the first of the two, so it finds the
+    // zugzwangs that a verification search would look for
+    if (((cutNode && beta >= -2028
+          && ss->staticEval + 50 * ss->priorNMPFailHigh >= beta - 14 * depth - 46 * improving + 368)
+         || ((ss - 1)->currentMove == Move::null() && (ss - 2)->currentMove != Move::null()
+             && !is_loss(beta)))
+        && !excludedMove && pos.non_pawn_material(us))
     {
-        assert((ss - 1)->currentMove != Move::null());
-
         // Null move dynamic reduction based on depth
         // Odd threads reduce one ply less
         Depth R = 7 + divide<3>(depth)
@@ -1304,28 +1306,8 @@ Value Search::Worker::search(
         // Do not return unproven mate or TB scores
         if (nullValue >= beta && !is_win(nullValue))
         {
-            if (nmpMinPly || depth < 16)
-            {
-                ++ss->priorNMPFailHigh;
-                return nullValue;
-            }
-
-            // Recursive verification is not allowed
-            assert(!nmpMinPly);
-
-            // Do verification search at high depths, with null move pruning
-            // disabled until ply exceeds nmpMinPly.
-            nmpMinPly = ss->ply + divide<4>(3 * (depth - R));
-
-            Value v = search<NonPV>(pos, ss, beta - 1, beta, depth - R, false);
-
-            nmpMinPly = 0;
-
-            if (v >= beta)
-            {
-                ++ss->priorNMPFailHigh;
-                return nullValue;
-            }
+            ++ss->priorNMPFailHigh;
+            return nullValue;
         }
         // If the null move search only just failed low, a real move is likely
         // to hold beta, so search the rest of the node one ply shallower.
