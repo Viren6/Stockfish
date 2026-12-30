@@ -1272,7 +1272,7 @@ Value Search::Worker::search(
           - divide<1024>((2790 * improving + 316 * opponentWorsening) * futilityMult)
           + divide<187260>(std::abs(correctionValue));
 
-        if (eval - futilityMargin >= beta)
+        if (eval - futilityMargin >= beta && !excludedMove)
             return divide<1024>(702 * beta + 322 * eval);
     }
 
