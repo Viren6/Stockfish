@@ -1662,6 +1662,8 @@ moves_loop:  // When in check, search starts here
             // Base reduction offset to compensate for other tweaks
             r += 696;
 
+            r += (ss->ply - depth) * 1024 / std::max(ss->ply + depth, 1);
+
             r -= moveCount * 70;
             r -= divide<25622>(std::abs(correctionValue));
 
