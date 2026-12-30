@@ -791,6 +791,7 @@ void Search::Worker::search_aspiration_window(Stack* ss, usize multiPV, int sear
     int         delta   = 5 + threadIdx % 8 + std::abs(rootMoves[pvIdx].meanSquaredScore) / 11172;
     Value       alpha   = std::max(average - delta, -VALUE_INFINITE);
     Value       beta    = std::min(average + delta, VALUE_INFINITE);
+    int         lows    = 0;
 
     // Start with a small aspiration window and, in the case of a fail
     // high/low, enlarge the window progressively.
@@ -801,7 +802,8 @@ void Search::Worker::search_aspiration_window(Stack* ss, usize multiPV, int sear
         // effective increment for every four searchAgain steps (see issue #2717).
         const Depth adjustedDepth =
           std::max(1, rootDepth - failedHighCnt - 3 * (searchAgainCounter + 1) / 4);
-        const Value bestValue = search<Root>(rootPos, ss, alpha, beta, adjustedDepth, false);
+        const Value bestValue =
+          search<Root>(rootPos, ss, alpha, beta, std::max(1, adjustedDepth - lows), false);
 
         // Bring the best move to the front. It is critical that sorting
         // is done with a stable algorithm because all the values but the
@@ -816,6 +818,7 @@ void Search::Worker::search_aspiration_window(Stack* ss, usize multiPV, int sear
         // the previous iteration.
         if (threads.stop || (bestValue > alpha && bestValue < beta))
             return;
+        lows = bestValue <= alpha ? lows + 1 : 0;
 
         // When failing high/low give some update before a re-search. To avoid
         // excessive output that could hang GUIs like Fritz 19, only start
