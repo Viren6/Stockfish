@@ -1070,6 +1070,7 @@ Value Search::Worker::search(
     bestMove  = Move::none();
 
     const auto correctionValue = correction_value(*this, pos, ss);
+    const u64  nodesAtEntry    = nodes;
 
     // Step 4. Transposition table lookup
     const Key posKey               = pos.key();
@@ -2002,9 +2003,12 @@ moves_loop:  // When in check, search starts here
     if (!ss->inCheck && (bestValue > ss->staticEval) == bool(bestMove)
         && !(bestMove && pos.capture(bestMove) && pos.see_ge(bestMove, 0)))
     {
-        auto bonus =
-          std::clamp(divide<128>(int(bestValue - ss->staticEval) * depth * (bestMove ? 12 : 19)),
-                     -CORRECTION_HISTORY_LIMIT / 4, CORRECTION_HISTORY_LIMIT / 4);
+        auto bonus = std::clamp(
+          divide<128>(
+            divide<2>(int(bestValue - ss->staticEval)
+                      * std::max(1, depth + 2 * int(msb(u64(nodes) - nodesAtEntry + 1)) - 2))
+            * (bestMove ? 12 : 19)),
+          -CORRECTION_HISTORY_LIMIT / 4, CORRECTION_HISTORY_LIMIT / 4);
         update_correction_history(pos, ss, *this, divide<1024>(1057 * bonus));
     }
 
