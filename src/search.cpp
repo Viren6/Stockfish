@@ -1288,6 +1288,9 @@ Value Search::Worker::search(
           && ss->staticEval + 50 * ss->priorNMPFailHigh >= beta - 14 * depth - 46 * improving + 368)
          || ((ss - 1)->currentMove == Move::null() && (ss - 2)->currentMove != Move::null()
              && !is_loss(beta)))
+        && !(ttData.move && depth >= 6 + ss->ttPv && is_valid(ttData.value)
+             && !is_decisive(ttData.value) && (ttData.bound & BOUND_LOWER)
+             && ttData.depth >= depth - 3)
         && !excludedMove && pos.non_pawn_material(us))
     {
         // Null move dynamic reduction based on depth
