@@ -1462,6 +1462,10 @@ moves_loop:  // When in check, search starts here
             // (moveCount >= (3 + depth * depth) / (2 - improving), without the division)
             mp.skip_quiet_moves((moveCount + 1) * (2 - improving) > 3 + depth * depth);
 
+            if (2 * (moveCount + 1) * (2 - improving) > 3 + depth * depth
+                && ss->ply + depth > rootDepth + 4)
+                mp.skip_quiet_moves(true);
+
             // Reduced depth of the next LMR search, 2 plies more in long lines
             int lmrDepth = newDepth - divide<1024>(r) + 2 * (ss->ply + depth > rootDepth + 8);
 
