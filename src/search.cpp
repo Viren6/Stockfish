@@ -1098,7 +1098,9 @@ Value Search::Worker::search(
         unadjustedStaticEval = is_valid(ttData.eval) ? ttData.eval : evaluate(pos);
         ss->staticEval       = to_corrected_static_eval(unadjustedStaticEval, correctionValue);
         // ttValue can be used as a better position evaluation
-        eval = supports_eval_adjustment(ttData, ss->staticEval) ? ttData.value : ss->staticEval;
+        eval = supports_eval_adjustment(ttData, ss->staticEval) && !(ttData.depth < depth - 6)
+               ? ttData.value
+               : ss->staticEval;
 
         // Static evaluation is saved as it was before adjustment by correction history
         if (!ttHit)
