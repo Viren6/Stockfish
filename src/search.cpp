@@ -1737,8 +1737,8 @@ moves_loop:  // When in check, search starts here
             // Less reduction while the hash table knows more nodes than on average
             r -= 1024 * (hitsNow > hitsLong + (i64(1) << 27));
 
-            // Scale up reductions for expected ALL nodes
-            r += allNode * all_node_reduction(r, depth);
+            // Scale down reductions for expected ALL nodes
+            r -= allNode * all_node_reduction(r, depth);
 
             // When seeking a mate, reduce non-checking moves more and checking moves less
             if (seekMate && r > 0)
