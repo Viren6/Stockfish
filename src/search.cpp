@@ -1547,6 +1547,16 @@ moves_loop:  // When in check, search starts here
         {
             int singularMargin = divide<1024>(947 * depth + 970 * (ss->ttPv && !PvNode) * depth);
 
+            // The margin follows the record of the hash move, less and less from depth 11 to 18
+            const int record =
+              capture ? int(capture_entry(captureHistory, pos, move, pos.threats_by(ALL_PIECES)))
+                      : mainHistory[us][move.raw()]
+                          + (*(ss - 1)->continuationHistory)[movedPiece][move.to_sq()]
+                          + (*(ss - 2)->continuationHistory)[movedPiece][move.to_sq()];
+            singularMargin +=
+              divide<8>(std::clamp(divide<1024>(record), -singularMargin, singularMargin)
+                        * std::clamp(18 - depth, 0, 8));
+
             // Smaller when the entry in the hash table is much deeper than this node
             if (ttData.depth >= depth + 2)
                 singularMargin = divide<11>(singularMargin * 9);
