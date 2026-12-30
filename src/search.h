@@ -440,6 +440,22 @@ class Worker {
     Eval::NNUE::AccumulatorStack                              accumulatorStack;
     std::array<Eval::NNUE::AccumulatorCaches, Eval::NetCount> refreshTables;
 
+    // An eight-byte entry, plus a move array accessed only for deep bounds.
+    struct LocalBound {
+        u32 key;
+        i16 score;
+        u8  depth;
+        u8  flags;
+    };
+    static_assert(sizeof(LocalBound) == 8);
+    struct LocalTable {
+        static constexpr usize Size = 4096;
+        LocalBound             entries[Size];
+        Move                   moves[Size];
+    };
+    std::unique_ptr<LocalTable> bounds;
+    u8                          boundAge = 0;
+
     friend class Stockfish::ThreadPool;
     friend class SearchManager;
 };
