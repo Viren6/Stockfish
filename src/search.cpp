@@ -1483,6 +1483,10 @@ moves_loop:  // When in check, search starts here
     };
     work_out();
 
+    // Quiet moves are skipped from this count on (with "improving" from the half of it)
+    const auto quiet_limit = [](Depth d) { return 3 + d * d; };
+    int        quietLimit  = quiet_limit(depth);
+
     // Step 14. Loop through all legal moves until no moves remain
     // or a beta cutoff occurs.
     while ((move = mp.next_move()) != Move::none())
@@ -1537,8 +1541,7 @@ moves_loop:  // When in check, search starts here
             const int soMany = moveCount + 1 - int(capturesSearched.size());
             // Skip quiet moves if movecount exceeds our threshold
             // (moveCount >= (3 + depth * depth) / (2 - improving), without the division)
-            mp.skip_quiet_moves(soMany * (2 - improving) - !improving * (soMany / 2)
-                                > 3 + depth * depth);
+            mp.skip_quiet_moves(soMany * (2 - improving) - !improving * (soMany / 2) > quietLimit);
 
             if (2 * (moveCount + 1) * (2 - improving) > 3 + depth * depth
                 && ss->ply + depth > rootDepth + 4)
@@ -1692,6 +1695,7 @@ moves_loop:  // When in check, search starts here
                 ss->singular = true;
 
                 depth++;
+                quietLimit = quiet_limit(depth);
                 work_out();
             }
 
@@ -1963,7 +1967,10 @@ moves_loop:  // When in check, search starts here
 
                     // Reduce other moves if we have found at least one score improvement
                     if (depth > 3 && depth < 12 && !is_decisive(value))
+                    {
                         depth -= depth < 8 ? 3 : 2;
+                        quietLimit = quiet_limit(depth);
+                    }
 
                     assert(depth > 0);
                     alpha = value;  // Update alpha here!
