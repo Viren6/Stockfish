@@ -2,7 +2,7 @@
 # race.sh NAME [BASE]      speed of one patch (races/NAME.diff) against its base (Stockfish main, or main with races/BASE.diff): trained builds of both with the same compiler, three trainings each,
 # all processors busy, each of them running both programs in turn. Prints the mean speedup with its 95 % range over all trainings and processors.
 NAME=$1 BASE=$2 SETS=${SETS:-3} ROUNDS=${ROUNDS:-12} DEPTH=${DEPTH:-13}; T=$PWD; N=${PROCS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}; mkdir -p $T/bin $T/out
-ARCH=${ARCH:-native} COMP=${COMP:-gcc}; case "$(uname -s)" in Darwin) COMP=clang;; esac
+case "$(uname -m)" in x86_64) ARCH=x86-64-bmi2;; esac; ARCH=${ARCH:-native} COMP=${COMP:-gcc}; case "$(uname -s)" in Darwin) COMP=clang;; esac
 side() { mkdir -p $T/w/$1; (cd $T/tree && tar --exclude=.git -cf - .) | tar -C $T/w/$1 -xf -; [ -z "$2" ] || (cd $T/w/$1 && patch -p1 -s --no-backup-if-mismatch < $T/races/$2.diff) || exit 1; }
 nets() { local n; for n in $(grep -ohE 'nn-[0-9a-f]{12}\.nnue' $T/w/$1/src/evaluate.h | sort -u); do [ -s $T/nets/$n ] || for u in https://github.com/official-stockfish/networks/raw/master https://tests.stockfishchess.org/api/nn; do
   curl -sfL --max-time 600 $u/$n -o $T/nets/$n && [ -s $T/nets/$n ] && break; done; cp $T/nets/$n $T/w/$1/src/ || exit 1; done; }
