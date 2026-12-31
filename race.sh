@@ -12,7 +12,7 @@ for ((s = 0; s < SETS; s++)); do for x in a b; do cd $T/w/$x/src || exit 1; make
   mv stockfish $T/bin/$x$s; done; done; cd $T
 cpu=$(sed -n 's/^model name[^:]*: //p' /proc/cpuinfo 2>/dev/null | head -1); [ "$cpu" ] || cpu=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || lscpu | sed -n 's/^Model name: *//p' | head -1); info=$(./bin/b0 compiler | tr -s ' ' | tr '\n' ' ')
 pin() { local c=$1; shift; if command -v taskset > /dev/null; then taskset -c $c "$@"; else "$@"; fi; }
-one() { pin $1 ./bin/$2 bench 16 1 $DEPTH 2>&1 | awk '/^Nodes searched/{n=$NF} /^Nodes\/second/{print n, $NF}'; }
+one() { pin $1 ./bin/$2 bench 16 1 100000 $T/races/pos.epd nodes 2>&1 | awk '/^Nodes searched/{n=$NF} /^Nodes\/second/{print n, $NF}'; }
 for ((c = 0; c < N; c++)); do (for ((r = 0; r < ROUNDS; r++)); do for ((s = 0; s < SETS; s++)); do if (((r + c + s) % 2)); then o="a b"; else o="b a"; fi; for x in $o; do echo "$c $s $r $x $(one $c $x$s)"; done; done; done) > out/run_$c.txt & done; wait
 cat out/run_*.txt | python3 -c '
 import sys, math
