@@ -1,5 +1,5 @@
 diff --git a/AUTHORS b/AUTHORS
-index e6b91370d..9b5ec8c49 100644
+index e6b91370d..557d59904 100644
 --- a/AUTHORS
 +++ b/AUTHORS
 @@ -16,6 +16,7 @@ Adarsh Das (Saphereye)
@@ -10,7 +10,15 @@ index e6b91370d..9b5ec8c49 100644
  Ahmed Kerimov (wcdbmv)
  Ajith Chandy Jose (ajithcj)
  AK-Khan02
-@@ -58,6 +59,7 @@ Brian Sheppard (SapphireBrand, briansheppard-toast)
+@@ -32,6 +33,7 @@ Andreas Matthies (Matthies)
+ Andrei Vetrov (proukornew)
+ Andrew Grant (AndyGrant)
+ Andrey Neporada (nepal)
++Andrey Osipov (blaketsk)
+ Andy Duplain
+ Antoine Champion (antoinechampion)
+ Aram Tumanian (atumanian)
+@@ -58,6 +60,7 @@ Brian Sheppard (SapphireBrand, briansheppard-toast)
  Bruno de Melo Costa (BM123499)
  Bruno Pellanda (pellanda)
  Bryan Cross (crossbr)
@@ -18,7 +26,7 @@ index e6b91370d..9b5ec8c49 100644
  candirufish
  Carlos Esparza Sánchez (ces42)
  cDurham
-@@ -72,6 +74,7 @@ CoderProandTester
+@@ -72,6 +75,7 @@ CoderProandTester
  Cody Ho (aesrentai)
  Cole Munz (munzzyy)
  Con Kirby (ConKirby)
@@ -26,7 +34,7 @@ index e6b91370d..9b5ec8c49 100644
  CSTENTOR
  Dale Weiler (graphitemaster)
  Dalton Hanaway (dhanaway)
-@@ -85,6 +88,7 @@ David (dav1312)
+@@ -85,6 +89,7 @@ David (dav1312)
  David Zar
  Daylen Yang (daylen)
  Deshawn Mohan-Smith (GoldenRare)
@@ -34,7 +42,7 @@ index e6b91370d..9b5ec8c49 100644
  Dieter Dobbelaere (ddobbelaere)
  DiscanX
  Dominik Schlösser (domschl)
-@@ -126,6 +130,7 @@ Hiraoka Takuya (HiraokaTakuya)
+@@ -126,6 +131,7 @@ Hiraoka Takuya (HiraokaTakuya)
  homoSapiensSapiens
  Hongzhi Cheng
  Ildar Popov (Godsdar)
@@ -42,7 +50,7 @@ index e6b91370d..9b5ec8c49 100644
  IncognitoQuack
  Ivan Ivec (IIvec)
  Jack Yuan (JackYBT)
-@@ -140,6 +145,7 @@ Jean Gauthier (OuaisBla)
+@@ -140,6 +146,7 @@ Jean Gauthier (OuaisBla)
  Jean-Francois Romang (jromang)
  Jekaa
  Jerry Donald Watson (jerrydonaldwatson)
@@ -50,7 +58,7 @@ index e6b91370d..9b5ec8c49 100644
  jjoshua2
  Joey (joeyhlu)
  Jonathan Buladas Dumale (SFisGOD)
-@@ -243,6 +249,7 @@ Peter Schneider (pschneider1968)
+@@ -243,6 +250,7 @@ Peter Schneider (pschneider1968)
  Peter Zsifkovits (CoffeeOne)
  Pieter te Brake (pieterteb)
  PikaCat
@@ -58,7 +66,7 @@ index e6b91370d..9b5ec8c49 100644
  Prahlad Gowtham (PrahladGowtham)
  Praveen Kumar Tummala (praveentml)
  Prokop Randáček (ProkopRandacek)
-@@ -267,6 +274,7 @@ Ryan Lefkowitz (rlefko)
+@@ -267,6 +275,7 @@ Ryan Lefkowitz (rlefko)
  Ryan Schmitt
  Ryan Takker
  Sami Kiminki (skiminki)
@@ -66,7 +74,7 @@ index e6b91370d..9b5ec8c49 100644
  Sebastian Buchwald (UniQP)
  Sebastian Drazsky (sebastiandrazsky)
  Sergei Antonov (saproj)
-@@ -279,6 +287,7 @@ Shawn Varghese (xXH4CKST3RXx)
+@@ -279,6 +288,7 @@ Shawn Varghese (xXH4CKST3RXx)
  Shawn Xu (xu-shawn)
  Shreeyans Dodda (ShreeyansD)
  Siad Daboul (Topologist)
@@ -130,29 +138,6 @@ index 043146716..fdfa3b8f5 100755
  		set_arch_x86_64
  		;;
  
-diff --git a/scripts/net.sh b/scripts/net.sh
-index 76b4a7135..560935e0b 100755
---- a/scripts/net.sh
-+++ b/scripts/net.sh
-@@ -12,7 +12,7 @@ if [ -z "$sha256sum" ]; then
- fi
- 
- get_nnue_filename() {
--  grep "$1" evaluate.h | grep "#define" | sed "s/.*\(nn-[a-z0-9]\{12\}.nnue\).*/\1/"
-+  grep "#define $1 " evaluate.h | sed "s/.*\(nn-[a-z0-9]\{12\}.nnue\).*/\1/"
- }
- 
- validate_network() {
-@@ -75,6 +75,9 @@ fetch_network() {
- }
- 
- fetch_network EvalFileDefaultName || exit 1
-+fetch_network EvalFileDefaultName2 || exit 1
-+fetch_network EvalFileDefaultName3 || exit 1
-+fetch_network EvalFileDefaultName4 || exit 1
- 
- if [ "$1" = "0" ]; then
-     DUMP_FILE=universal/network_dump.inc
 diff --git a/scripts/pyshbench.py b/scripts/pyshbench.py
 new file mode 100755
 index 000000000..719dde684
@@ -1084,7 +1069,7 @@ index 000000000..719dde684
 +    except EngineError as e:
 +        sys.exit(f"Error: {e}")
 diff --git a/src/Makefile b/src/Makefile
-index 078ee73db..99026e0d4 100644
+index 078ee73db..70265cba5 100644
 --- a/src/Makefile
 +++ b/src/Makefile
 @@ -152,7 +152,7 @@ ifeq ($(ARCH),)
@@ -1135,15 +1120,6 @@ index 078ee73db..99026e0d4 100644
  		else
  			CXXFLAGS += -flto=full
  			LDFLAGS += $(CXXFLAGS)
-@@ -1405,7 +1420,7 @@ endif
- 
- ifeq ($(UNIVERSAL_BUILD),false)
-   ifneq ($(UNIVERSAL_SLICE),true)
--    network_file = $(if $(filter -DNNUE_EMBEDDING_OFF -DNNUE_EMBEDDING_OFF=%,$(CPPFLAGS) $(CXXFLAGS)),,$(shell sed -n 's/^$(pound)define EvalFileDefaultName "\(nn-[0-9a-f]*\.nnue\)".*/\1/p' evaluate.h))
-+    network_file = $(if $(filter -DNNUE_EMBEDDING_OFF -DNNUE_EMBEDDING_OFF=%,$(CPPFLAGS) $(CXXFLAGS)),,$(shell sed -n 's/^$(pound)define EvalFileDefaultName[234]\{0,1\} "\(nn-[0-9a-f]*\.nnue\)".*/\1/p' evaluate.h))
- network.o nnue/network.o: $$(wildcard $$(network_file))
-   endif
- endif
 @@ -1473,7 +1488,7 @@ UNIVERSAL_FINAL_FLAGS := -fno-exceptions -Os \
  ifeq ($(TARGET_KERNEL),Darwin)
    UNIVERSAL_FINAL_FLAGS += $(mac_target_flags)
@@ -1154,7 +1130,7 @@ index 078ee73db..99026e0d4 100644
      UNIVERSAL_FINAL_FLAGS += -static
    else
 diff --git a/src/engine.cpp b/src/engine.cpp
-index e116029d5..ed13f6a79 100644
+index e116029d5..9d101161a 100644
 --- a/src/engine.cpp
 +++ b/src/engine.cpp
 @@ -20,6 +20,7 @@
@@ -1165,28 +1141,7 @@ index e116029d5..ed13f6a79 100644
  #include <filesystem>
  #include <iosfwd>
  #include <memory>
-@@ -32,7 +33,6 @@
- #include "evaluate.h"
- #include "misc.h"
- #include "nnue/network.h"
--#include "nnue/nnue_common.h"
- #include "numa.h"
- #include "perft.h"
- #include "position.h"
-@@ -59,8 +59,10 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
-     binaryDirectory(path ? CommandLine::get_binary_directory(*path) : std::filesystem::path{}),
-     numaContext(NumaConfig::from_system(DefaultNumaPolicy)),
-     threads(),
--    networkFile{std::nullopt},
--    network(load_default_network()) {
-+    network(load_default_network()),
-+    otherNetworks{{{"Second network", {EvalFileDefaultName2, "EvalFile2", std::nullopt}},
-+                   {"Third network", {EvalFileDefaultName3, "EvalFile3", std::nullopt}},
-+                   {"Fourth network", {EvalFileDefaultName4, "EvalFile4", std::nullopt}}}} {
- 
-     pos.set(StartFEN, false);
- 
-@@ -73,7 +75,11 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
+@@ -73,7 +74,11 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
      options.add(  //
        "NumaPolicy", Option("auto", [this](const Option& o) {
            if (!set_numa_config_from_option(o))
@@ -1199,28 +1154,7 @@ index e116029d5..ed13f6a79 100644
            return numa_config_information_as_string() + "\n"
                 + thread_allocation_information_as_string();
        }));
-@@ -135,9 +141,20 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
-     options.add(  //
-       "EvalFile", Option(EvalFileDefaultName, [this](const Option& o) {
-           load_network(path_from_utf8(std::string(o)));
-+          if (Eval::enough_threads_for_other_nets(options["Threads"]))
-+              resize_threads();
-           return std::nullopt;
-       }));
- 
-+    for (auto& other : otherNetworks)
-+        options.add(  //
-+          other.file.option, Option(other.file.defaultName.data(), [this, &other](const Option&) {
-+              wait_for_search_finished();
-+              const auto old = std::move(other.network);  // in use until the threads are new
-+              resize_threads();
-+              return std::nullopt;
-+          }));
-+
-     resize_threads();
-     dirty = false;
- }
-@@ -150,16 +167,23 @@ Engine::perft(const std::string& fen, Depth depth, bool isChess960) {
+@@ -150,16 +155,23 @@ Engine::perft(const std::string& fen, Depth depth, bool isChess960) {
  }
  
  void Engine::go(Search::LimitsType& limits) {
@@ -1245,7 +1179,7 @@ index e116029d5..ed13f6a79 100644
  
      // TODO: does not work with multiple instances
      Tablebases::init(options["SyzygyPath"]);  // Free mapped files
-@@ -197,6 +221,13 @@ void Engine::set_on_verify_network(std::function<void(std::string_view)>&& f) {
+@@ -197,6 +209,13 @@ void Engine::set_on_verify_network(std::function<void(std::string_view)>&& f) {
  
  void Engine::wait_for_search_finished() const { threads.main_thread()->wait_for_search_finished(); }
  
@@ -1259,221 +1193,24 @@ index e116029d5..ed13f6a79 100644
  std::optional<PositionSetError> Engine::set_position(const std::string&              fen,
                                                       const std::vector<std::string>& moves) {
      auto err = pos.set(fen, options["UCI_Chess960"]);
-@@ -242,7 +273,21 @@ bool Engine::set_numa_config_from_option(const std::string& o) {
- 
- void Engine::resize_threads() {
-     threads.wait_for_search_finished();
--    threads.set(numaContext.get_numa_config(), {options, threads, tt, sharedHists, network},
-+
-+    Search::Networks networks;
-+    networks.fill(&network);
-+
-+    if (uses_other_networks())
-+        for (usize i = 0; i < otherNetworks.size(); ++i)
-+        {
-+            if (!otherNetworks[i].network)
-+                load_other_network(otherNetworks[i]);
-+
-+            if (otherNetworks[i].file.current)
-+                networks[i + 1] = otherNetworks[i].network.get();
-+        }
-+
-+    threads.set(numaContext.get_numa_config(), {options, threads, tt, sharedHists, networks},
-                 updateContext);
- 
-     // Reallocate the hash with the new threadpool size
-@@ -261,59 +306,86 @@ void Engine::set_ponderhit(bool b) { threads.main_manager()->ponder = b; }
- // network related
- 
- void Engine::verify_network() const {
--    const auto file = path_from_utf8(std::string(options["EvalFile"]));
--    network->verify(onVerifyNetwork, networkFile, file);
-+    const auto verify = [this](const auto& net, const NN::EvalFile& evalFile,
-+                               const std::string& name) {
-+        net->verify(onVerifyNetwork, evalFile,
-+                    path_from_utf8(std::string(options[evalFile.option])));
-+
-+        auto statuses = net.get_status_and_errors();
-+        for (usize i = 0; i < statuses.size(); ++i)
-+        {
-+            const auto [status, error] = statuses[i];
-+            std::string message        = name + " replica " + std::to_string(i + 1) + ": ";
-+            if (status == SystemWideSharedConstantAllocationStatus::NoAllocation)
-+                message += "No allocation.";
-+            else if (status == SystemWideSharedConstantAllocationStatus::LocalMemory)
-+                message += "Local memory.";
-+            else if (status == SystemWideSharedConstantAllocationStatus::SharedMemory)
-+                message += "Shared memory.";
-+            else
-+                message += "Unknown status.";
-+
-+            if (error.has_value())
-+                message += " " + *error;
-+
-+            onVerifyNetwork(message);
-+        }
-+    };
-+
-+    verify(network, networkFile, "Network");
-+
-+    if (!uses_other_networks())
-+        return;
- 
--    auto statuses = network.get_status_and_errors();
--    for (usize i = 0; i < statuses.size(); ++i)
-+    for (const auto& other : otherNetworks)
+@@ -294,8 +313,10 @@ LazyNumaReplicatedSystemWide<NN::Network> Engine::load_default_network() {
      {
--        const auto [status, error] = statuses[i];
--        std::string message        = "Network replica " + std::to_string(i + 1) + ": ";
--        if (status == SystemWideSharedConstantAllocationStatus::NoAllocation)
--            message += "No allocation.";
--        else if (status == SystemWideSharedConstantAllocationStatus::LocalMemory)
--            message += "Local memory.";
--        else if (status == SystemWideSharedConstantAllocationStatus::SharedMemory)
--            message += "Shared memory.";
--        else
--            message += "Unknown status.";
-+        const std::string defaultName(other.file.defaultName);
- 
--        if (error.has_value())
--            message += " " + *error;
-+        if (other.file.current || std::string(options[other.file.option]) != defaultName)
-+            verify(other.network ? *other.network : network, other.file, other.name);
- 
--        onVerifyNetwork(message);
-+        // Without one of the other default nets the first one stands in its place
-+        else
-+            onVerifyNetwork("WARNING: " + other.name + " " + defaultName
-+                            + " not loaded, playing without it");
-     }
- }
- 
--LazyNumaReplicatedSystemWide<NN::Network> Engine::load_default_network() {
--    // The embedded network is determined by the executable, which the shared memory
--    // is specific to. So the network is shared under its name and the engine version
--    // instead of under a hash of its content. That allows loading it straight into the
--    // shared memory, and not loading it at all if another process shares it already.
--    if (NN::Network::has_embedded())
--    {
--        usize id = hash_string(EvalFileDefaultName);
-+// The embedded network is determined by the executable, which the shared memory
-+// is specific to. So the network is shared under its name and the engine version
-+// instead of under a hash of its content. That allows loading it straight into the
-+// shared memory, and not loading it at all if another process shares it already.
-+// Without an embedded network of that name the result has no value.
-+LazyNumaReplicatedSystemWide<NN::Network> Engine::load_embedded_network(NN::EvalFile& evalFile) {
-+    usize id = hash_string(std::string(evalFile.defaultName));
+         usize id = hash_string(EvalFileDefaultName);
  
 -        // Another version at the same path may store the network differently.
--        hash_combine(id, hash_string(engine_version_info()));
-+    // Another build at the same path may store the network differently, and its version can
-+    // have the same name.
-+    hash_combine(id, hash_string(engine_version_info()));
-+    hash_combine(id, NN::Network::get_layout_hash());
++        // Another build at the same path may store the network differently, and its version can
++        // have the same name.
+         hash_combine(id, hash_string(engine_version_info()));
++        hash_combine(id, NN::Network::get_layout_hash());
  
  #if defined(ARCH)
--        // A universal binary holds several architectures, which store the network differently.
--        hash_combine(id, hash_string(stringify(ARCH)));
-+    // A universal binary holds several architectures, which store the network differently.
-+    hash_combine(id, hash_string(stringify(ARCH)));
- #endif
- 
--        LazyNumaReplicatedSystemWide<NN::Network> embedded(numaContext, id, [](NN::Network& net) {
--            NN::EvalFile file;
--            net.load_internal(file);
--            return file.current.has_value();
--        });
-+    LazyNumaReplicatedSystemWide<NN::Network> embedded(
-+      numaContext, id, [&evalFile](NN::Network& net) {
-+          NN::EvalFile file{evalFile.defaultName, evalFile.option, std::nullopt};
-+          net.load_internal(file.defaultName, file);
-+          return file.current.has_value();
-+      });
- 
--        if (embedded.has_value())
--        {
--            networkFile.current = networkFile.defaultName;
-+    if (embedded.has_value())
-+        evalFile.current = evalFile.defaultName;
-+
-+    return embedded;
-+}
-+
-+LazyNumaReplicatedSystemWide<NN::Network> Engine::load_default_network() {
-+    if (NN::Network::has_embedded())
-+        if (auto embedded = load_embedded_network(networkFile); embedded.has_value())
-             return embedded;
--        }
--    }
- 
-     return {numaContext, get_default_network()};
- }
-@@ -334,6 +406,40 @@ void Engine::load_network(const std::filesystem::path& file) {
-     threads.ensure_network_replicated();
- }
- 
-+// The other networks play together with the default first one, also when that was read from a file.
-+// Another one that was chosen with EvalFile plays alone, unless a further option for a network is
-+// set, too.
-+bool Engine::uses_other_networks() const {
-+    bool others = networkFile.current.value_or("").filename() == networkFile.defaultName;
-+    for (const auto& other : otherNetworks)
-+        others |= std::string(options[other.file.option]) != other.file.defaultName;
-+
-+    return others && Eval::enough_threads_for_other_nets(options["Threads"]);
-+}
-+
-+// Loads the network into other.network, which stays empty if there is no such network
-+void Engine::load_other_network(OtherNetwork& other) {
-+    using SharedNetwork = LazyNumaReplicatedSystemWide<NN::Network>;
-+
-+    const auto file = path_from_utf8(std::string(options[other.file.option]));
-+
-+    other.file.current.reset();
-+    other.network.reset();
-+
-+    if (file == other.file.defaultName && NN::Network::has_embedded())
-+        if (auto embedded = load_embedded_network(other.file); embedded.has_value())
-+        {
-+            other.network = std::make_unique<SharedNetwork>(std::move(embedded));
-+            return;
-+        }
-+
-+    auto network_ = make_unique_large_page<NN::Network>();
-+    network_->load(binaryDirectory, file, other.file);
-+
-+    if (other.file.current)
-+        other.network = std::make_unique<SharedNetwork>(numaContext, std::move(network_));
-+}
-+
- void Engine::save_network(const std::optional<std::filesystem::path>& file) {
-     NN::Network::export_embedded(file);
- }
+         // A universal binary holds several architectures, which store the network differently.
 diff --git a/src/engine.h b/src/engine.h
-index 2db5d779b..368f6956b 100644
+index 2db5d779b..6d0d82fab 100644
 --- a/src/engine.h
 +++ b/src/engine.h
-@@ -19,6 +19,7 @@
- #ifndef ENGINE_H_INCLUDED
- #define ENGINE_H_INCLUDED
- 
-+#include <array>
- #include <functional>
- #include <filesystem>
- #include <map>
-@@ -30,6 +31,7 @@
- #include <variant>
- #include <vector>
- 
-+#include "evaluate.h"
- #include "misc.h"
- #include "history.h"
- #include "memory.h"
-@@ -119,8 +121,13 @@ class Engine {
-     std::string                          thread_binding_information_as_string() const;
- 
+@@ -121,6 +121,10 @@ class Engine {
     private:
-+    LazyNumaReplicatedSystemWide<Eval::NNUE::Network> load_embedded_network(Eval::NNUE::EvalFile&);
      LazyNumaReplicatedSystemWide<Eval::NNUE::Network> load_default_network();
  
 +    // Wait for the search to finish, but first stop one that only 'stop' can end:
@@ -1483,22 +1220,9 @@ index 2db5d779b..368f6956b 100644
      const std::filesystem::path binaryDirectory;
  
      NumaReplicationContext numaContext;
-@@ -132,7 +139,21 @@ class Engine {
-     TranspositionTable                                tt;
+@@ -133,6 +137,8 @@ class Engine {
      Eval::NNUE::EvalFile                              networkFile;
      LazyNumaReplicatedSystemWide<Eval::NNUE::Network> network;
-+
-+    // The nets that several threads use for a part of the time, loaded as soon as there are so many
-+    struct OtherNetwork {
-+        std::string                                                        name;
-+        Eval::NNUE::EvalFile                                               file;
-+        std::unique_ptr<LazyNumaReplicatedSystemWide<Eval::NNUE::Network>> network = nullptr;
-+    };
-+    std::array<OtherNetwork, Eval::NetCount - 1> otherNetworks;
-+
-+    bool uses_other_networks() const;
-+    void load_other_network(OtherNetwork&);
-+
      bool dirty;  // have histories and tt been modified since the last clear?
 +    // does the last search end without 'stop'?
 +    bool searchIsBounded = true;
@@ -1506,46 +1230,15 @@ index 2db5d779b..368f6956b 100644
      Search::SearchManager::UpdateContext  updateContext;
      std::function<void(std::string_view)> onVerifyNetwork;
 diff --git a/src/evaluate.h b/src/evaluate.h
-index aad98de17..d9db02d87 100644
+index aad98de17..3984f598a 100644
 --- a/src/evaluate.h
 +++ b/src/evaluate.h
-@@ -21,6 +21,7 @@
- 
- #include <string>
- 
-+#include "misc.h"
- #include "types.h"
- 
- namespace Stockfish {
-@@ -33,7 +34,30 @@ namespace Eval {
+@@ -33,7 +33,7 @@ namespace Eval {
  // for the build process (profile-build and fishtest) to work. Do not change the
  // name of the macro or the location where this macro is defined, as it is used
  // in the Makefile/Fishtest.
 -#define EvalFileDefaultName "nn-36f9fbc7c134.nnue"
 +#define EvalFileDefaultName "nn-68c2eb0df1cd.nnue"
-+
-+// The nets that several threads evaluate with for a part of the time. They were trained apart
-+// from the first one and from each other, so their mistakes are different ones.
-+#define EvalFileDefaultName2 "nn-c4ea7c94357a.nnue"
-+#define EvalFileDefaultName3 "nn-f40090073e75.nnue"
-+#define EvalFileDefaultName4 "nn-891665d6141b.nnue"
-+
-+constexpr int NetCount = 4;
-+
-+// Fewer threads evaluate with the first net only
-+constexpr bool enough_threads_for_other_nets(usize threadCount) { return threadCount >= 4; }
-+
-+// A search is cut into slices by the nodes of its main thread, and NetOfSlice names the net of
-+// eight of them in turn: 0 is the first one, 1 the second and so on. Nodes and not time, so a
-+// search of a given size uses the same nets on every computer and with every kind of limit. All
-+// threads change the net together, because two nets in one L3 cache push each other out. After a
-+// change the net has to come into the cache, which costs every thread about 0.2 ms. The turn
-+// begins with the search and shows all nets within its first four slices, because many searches
-+// are short.
-+constexpr u64 NetSlice      = 65536;  // 0.1 s at 672,000 nodes a second, the speed of fishtest
-+constexpr int NetOfSlice[8] = {0, 1, 3, 2, 2, 1, 0, 0};
-+
-+constexpr int net_at(u64 mainNodes) { return NetOfSlice[mainNodes / NetSlice % 8]; }
  
  namespace NNUE {
  class Network;
@@ -1575,6 +1268,19 @@ index 63d1a1fb5..db363b865 100644
  
      auto&& ret = fyes(largePageSize);
  
+diff --git a/src/misc.cpp b/src/misc.cpp
+index 8639ba623..ee0427bfa 100644
+--- a/src/misc.cpp
++++ b/src/misc.cpp
+@@ -576,7 +576,7 @@ std::optional<usize> str_to_size_t(const std::string& s) {
+     errno                           = 0;
+     char*                    endptr = nullptr;
+     const unsigned long long value  = std::strtoull(s.c_str(), &endptr, 10);
+-    if (errno == ERANGE || (*endptr != '\0' && !std::isspace(static_cast<unsigned char>(*endptr)))
++    if (errno == ERANGE || endptr == s.c_str() || !is_whitespace(endptr)
+         || value > std::numeric_limits<usize>::max())
+         return std::nullopt;
+     return static_cast<usize>(value);
 diff --git a/src/misc.h b/src/misc.h
 index 27b156bb6..0f8287da0 100644
 --- a/src/misc.h
@@ -2477,7 +2183,7 @@ index 007a197e3..12f49823b 100644
  
  }  // namespace Stockfish::Eval::NNUE::Features
 diff --git a/src/nnue/layers/affine_transform.h b/src/nnue/layers/affine_transform.h
-index 9fee8dd93..73b6b035b 100644
+index 9fee8dd93..94a5b586b 100644
 --- a/src/nnue/layers/affine_transform.h
 +++ b/src/nnue/layers/affine_transform.h
 @@ -210,6 +210,14 @@ class AffineTransform {
@@ -2495,8 +2201,28 @@ index 9fee8dd93..73b6b035b 100644
      // Read network parameters
      bool read_parameters(std::istream& stream) {
          read_little_endian<BiasType>(stream, biases, OutputDimensions);
+@@ -256,8 +264,7 @@ class AffineTransform {
+             using vec_t = int32x4_t;
+         #define vec_set_32 vdupq_n_s32
+         #define vec_add_dpbusd_32(acc, a, b) \
+-            SIMD::dotprod_m128_add_dpbusd_epi32(acc, vreinterpretq_s8_s32(a), \
+-                                                vreinterpretq_s8_s32(b))
++            SIMD::neon_m128_add_dpbusd_epi32(acc, vreinterpretq_s8_s32(a), vreinterpretq_s8_s32(b))
+     #elif defined(USE_LASX)
+             using vec_t = __m256i;
+         #define vec_set_32 __lasx_xvreplgr2vr_w
+@@ -356,8 +363,7 @@ class AffineTransform {
+             using vec_t = int32x4_t;
+         #define vec_setzero() vdupq_n_s32(0)
+         #define vec_add_dpbusd_32(acc, a, b) \
+-            SIMD::dotprod_m128_add_dpbusd_epi32(acc, vreinterpretq_s8_s32(a), \
+-                                                vreinterpretq_s8_s32(b))
++            SIMD::neon_m128_add_dpbusd_epi32(acc, vreinterpretq_s8_s32(a), vreinterpretq_s8_s32(b))
+         #define vec_hadd SIMD::neon_m128_hadd
+     #elif defined(USE_LASX)
+             using vec_t = __m256i;
 diff --git a/src/nnue/layers/affine_transform_sparse_input.h b/src/nnue/layers/affine_transform_sparse_input.h
-index 509724497..fb65ca87a 100644
+index 509724497..2638274b0 100644
 --- a/src/nnue/layers/affine_transform_sparse_input.h
 +++ b/src/nnue/layers/affine_transform_sparse_input.h
 @@ -92,6 +92,14 @@ class AffineTransformSparseInput {
@@ -2514,61 +2240,23 @@ index 509724497..fb65ca87a 100644
      // Read network parameters
      bool read_parameters(std::istream& stream) {
          read_little_endian<BiasType>(stream, biases, OutputDimensions);
+@@ -136,11 +144,6 @@ class AffineTransformSparseInput {
+         using outvec_t = __m128i;
+         #define vec_set_32 _mm_set1_epi32
+         #define vec_add_dpbusd_32 SIMD::m128_add_dpbusd_epi32
+-    #elif defined(USE_NEON_DOTPROD)
+-        using invec_t  = int8x16_t;
+-        using outvec_t = int32x4_t;
+-        #define vec_set_32(a) vreinterpretq_s8_u32(vdupq_n_u32(a))
+-        #define vec_add_dpbusd_32 SIMD::dotprod_m128_add_dpbusd_epi32
+     #elif defined(USE_NEON)
+         using invec_t  = int8x16_t;
+         using outvec_t = int32x4_t;
 diff --git a/src/nnue/network.cpp b/src/nnue/network.cpp
-index eb339a2ad..487c91fe8 100644
+index eb339a2ad..6870ca74c 100644
 --- a/src/nnue/network.cpp
 +++ b/src/nnue/network.cpp
-@@ -23,6 +23,7 @@
- #include <iostream>
- #include <optional>
- #include <string>
-+#include <tuple>
- #include <vector>
- #include <filesystem>
- 
-@@ -60,6 +61,24 @@ const unsigned char gEmbeddedNNUEData[1] = {0x0};
- const unsigned int  gEmbeddedNNUESize    = 1;
- #endif
- 
-+// The other networks have the same variables with the names NNUE2 to NNUE4. Programs that do not
-+// embed them look for the files. Universal binaries are among these, as they have to stay smaller
-+// than 150 MB (see scripts/check_universal.sh), and so are all programs for Macs: the universal one
-+// is made of the usual build for Apple silicon, and the linker crashes with four networks for Intel.
-+#if !defined(UNIVERSAL_BINARY) && !defined(_MSC_VER) && !defined(NNUE_EMBEDDING_OFF) \
-+  && !defined(__APPLE__)
-+INCBIN(EmbeddedNNUE2, EvalFileDefaultName2);
-+INCBIN(EmbeddedNNUE3, EvalFileDefaultName3);
-+INCBIN(EmbeddedNNUE4, EvalFileDefaultName4);
-+#else
-+const unsigned char gEmbeddedNNUE2Data[1] = {0x0};
-+const unsigned int  gEmbeddedNNUE2Size    = 1;
-+const unsigned char gEmbeddedNNUE3Data[1] = {0x0};
-+const unsigned int  gEmbeddedNNUE3Size    = 1;
-+const unsigned char gEmbeddedNNUE4Data[1] = {0x0};
-+const unsigned int  gEmbeddedNNUE4Size    = 1;
-+#endif
-+
- 
- namespace Stockfish::Eval::NNUE {
- 
-@@ -83,7 +102,7 @@ bool read_parameters(std::istream& stream, T& reference) {
- void Network::export_embedded(const std::optional<fs::path>& filename) {
-     if (has_embedded() && gEmbeddedNNUESize)
-     {
--        const auto    actualFilename = filename.value_or(EvalFile::defaultName);
-+        const auto    actualFilename = filename.value_or(EvalFileDefaultName);
-         std::ofstream stream(actualFilename, std::ios::binary);
-         stream.write(reinterpret_cast<const char*>(gEmbeddedNNUEData),
-                      std::streamsize(gEmbeddedNNUESize));
-@@ -109,12 +128,15 @@ void Network::load(const fs::path& rootDirectory, fs::path evalfilePath, EvalFil
-     if (evalfilePath.empty())
-         evalfilePath = evalFile.defaultName;
- 
--    if (evalFile.current != evalfilePath && evalfilePath == evalFile.defaultName)
--        load_internal(evalFile);
-+    if (evalFile.current != evalfilePath)
-+        load_internal(evalfilePath, evalFile);
- 
+@@ -115,6 +115,9 @@ void Network::load(const fs::path& rootDirectory, fs::path evalfilePath, EvalFil
      for (const auto& directory : dirs)
          if (evalFile.current != evalfilePath)
              load_external(directory, evalfilePath, evalFile);
@@ -2578,23 +2266,7 @@ index eb339a2ad..487c91fe8 100644
  }
  
  int Network::layer_stack(const Position& pos) const {
-@@ -171,7 +193,8 @@ void Network::verify(const std::function<void(std::string_view)>& f,
-               "Network evaluation parameters compatible with the engine must be available.";
-             std::string msg2 =
-               "The network file " + evalfilePath.string() + " was not loaded successfully.";
--            std::string msg3 = "The UCI option EvalFile might need to specify the full path, "
-+            std::string msg3 = "The UCI option " + evalFile.option
-+                             + " might need to specify the full path, "
-                                "including the directory name, to the network file.";
-             std::string msg4 = "The default net can be downloaded from: "
-                                "https://tests.stockfishchess.org/api/nn/"
-@@ -237,14 +260,12 @@ void Network::load_external(const fs::path& dir, const fs::path& evalfilePath, E
- }
- 
- 
--void Network::load_internal(EvalFile& evalFile) {
-+// Loads one of the embedded networks if evalfilePath is the name of one
-+void Network::load_internal(const fs::path& evalfilePath, EvalFile& evalFile) {
+@@ -241,10 +244,7 @@ void Network::load_internal(EvalFile& evalFile) {
      // C++ way to prepare a buffer for a memory stream
      class MemoryBuffer: public std::basic_streambuf<char> {
         public:
@@ -2606,32 +2278,8 @@ index eb339a2ad..487c91fe8 100644
      };
  
  #ifdef UNIVERSAL_BINARY_MACOS_X86_SLICE
-@@ -252,23 +273,28 @@ void Network::load_internal(EvalFile& evalFile) {
-         return;
- #endif
- 
--    MemoryBuffer buffer(const_cast<char*>(reinterpret_cast<const char*>(gEmbeddedNNUEData)),
--                        usize(gEmbeddedNNUESize));
-+    const std::tuple<const char*, const unsigned char*, unsigned int> embedded[] = {
-+      {EvalFileDefaultName, gEmbeddedNNUEData, gEmbeddedNNUESize},
-+      {EvalFileDefaultName2, gEmbeddedNNUE2Data, gEmbeddedNNUE2Size},
-+      {EvalFileDefaultName3, gEmbeddedNNUE3Data, gEmbeddedNNUE3Size},
-+      {EvalFileDefaultName4, gEmbeddedNNUE4Data, gEmbeddedNNUE4Size}};
- 
--    std::istream stream(&buffer);
-+    for (const auto& [name, data, size] : embedded)
-+        if (evalfilePath == name)
-+        {
-+            MemoryBuffer buffer(const_cast<char*>(reinterpret_cast<const char*>(data)),
-+                                usize(size));
-+            std::istream stream(&buffer);
- 
--    if (load(stream))
--        evalFile.current = evalFile.defaultName;
-+            if (load(stream))
-+                evalFile.current = evalfilePath;
-+            return;
-+        }
+@@ -261,14 +261,9 @@ void Network::load_internal(EvalFile& evalFile) {
+         evalFile.current = evalFile.defaultName;
  }
  
 -
@@ -2647,7 +2295,7 @@ index eb339a2ad..487c91fe8 100644
  }
  
  
-@@ -285,6 +311,13 @@ usize Network::get_content_hash() const {
+@@ -285,6 +280,13 @@ usize Network::get_content_hash() const {
      return h;
  }
  
@@ -2662,7 +2310,7 @@ index eb339a2ad..487c91fe8 100644
  // engine does not use, so the description is skipped.
  bool Network::read_header(std::istream& stream, u32* hashValue) const {
 diff --git a/src/nnue/network.h b/src/nnue/network.h
-index 81c26334a..922ed8d2c 100644
+index 81c26334a..b882791bf 100644
 --- a/src/nnue/network.h
 +++ b/src/nnue/network.h
 @@ -72,6 +72,9 @@ class Network {
@@ -2675,12 +2323,8 @@ index 81c26334a..922ed8d2c 100644
      Value evaluate(const Position&    pos,
                     AccumulatorStack&  accumulatorStack,
                     AccumulatorCaches& cache) const;
-@@ -86,11 +89,9 @@ class Network {
-                                  AccumulatorCaches& cache) const;
- 
-     void load_external(const std::filesystem::path&, const std::filesystem::path&, EvalFile&);
--    void load_internal(EvalFile&);
-+    void load_internal(const std::filesystem::path&, EvalFile&);
+@@ -89,8 +92,6 @@ class Network {
+     void load_internal(EvalFile&);
  
     private:
 -    void initialize();
@@ -2689,7 +2333,7 @@ index 81c26334a..922ed8d2c 100644
  
      bool read_header(std::istream&, u32*) const;
 diff --git a/src/nnue/nnue_accumulator.cpp b/src/nnue/nnue_accumulator.cpp
-index 36208a313..dd1d66baf 100644
+index 36208a313..160c45b5f 100644
 --- a/src/nnue/nnue_accumulator.cpp
 +++ b/src/nnue/nnue_accumulator.cpp
 @@ -21,8 +21,8 @@
@@ -2719,7 +2363,7 @@ index 36208a313..dd1d66baf 100644
  
  void update_accumulator_refresh_cache(Color                     perspective,
                                        const FeatureTransformer& featureTransformer,
-@@ -71,14 +69,22 @@ void AccumulatorStack::reset() noexcept {
+@@ -71,14 +69,17 @@ void AccumulatorStack::reset() noexcept {
      accumulators[0].dirtyPiece = {};
      new (&accumulators[0].dirtyThreats) DirtyThreats;
      new (&accumulators[0].dirtyPawnPairs) DirtyPawnPairs;
@@ -2729,11 +2373,6 @@ index 36208a313..dd1d66baf 100644
 +    size                = 1;
 +
 +    // Also the accumulations of an earlier search, as the network may have changed
-+    forget();
-+}
-+
-+// For another network: nothing is computed any more, but the moves are still there
-+void AccumulatorStack::forget() noexcept {
 +    for (auto& st : accumulators)
 +        st.computedKey.fill(0);
  }
@@ -2746,7 +2385,7 @@ index 36208a313..dd1d66baf 100644
      st.blockBefore = PSQFeatureSet::block_state(pos);
      new (&st.dirtyThreats) DirtyThreats;
      new (&st.dirtyPawnPairs) DirtyPawnPairs;
-@@ -98,7 +104,7 @@ void AccumulatorStack::evaluate(const Position&           pos,
+@@ -98,7 +99,7 @@ void AccumulatorStack::evaluate(const Position&           pos,
      const usize last_white = find_last_usable_accumulator(WHITE, pos);
      const usize last_black = find_last_usable_accumulator(BLACK, pos);
  
@@ -2755,7 +2394,7 @@ index 36208a313..dd1d66baf 100644
          forward_update_incremental_both(pos, featureTransformer, last_white, last_black);
      else
      {
-@@ -113,7 +119,7 @@ void AccumulatorStack::evaluate_side(Color                     perspective,
+@@ -113,7 +114,7 @@ void AccumulatorStack::evaluate_side(Color                     perspective,
                                       AccumulatorCaches&        cache,
                                       usize                     last_usable_accum) noexcept {
  
@@ -2764,7 +2403,7 @@ index 36208a313..dd1d66baf 100644
          || try_hybrid_update(perspective, pos, featureTransformer, cache, last_usable_accum))
          forward_update_incremental(perspective, pos, featureTransformer, last_usable_accum);
  
-@@ -139,7 +145,7 @@ usize AccumulatorStack::find_last_usable_accumulator(Color perspective,
+@@ -139,7 +140,7 @@ usize AccumulatorStack::find_last_usable_accumulator(Color perspective,
      // All traversed states must use the same block.
      for (usize curr_idx = idx; curr_idx > 0; curr_idx--)
      {
@@ -2773,7 +2412,7 @@ index 36208a313..dd1d66baf 100644
              return curr_idx;
  
          const auto& dirtyPiece = accumulators[curr_idx].dirtyPiece;
-@@ -163,7 +169,7 @@ void AccumulatorStack::forward_update_incremental(Color                     pers
+@@ -163,7 +164,7 @@ void AccumulatorStack::forward_update_incremental(Color                     pers
                                 PSQFeatureSet::block(pos, perspective), featureTransformer, begin,
                                 size);
  
@@ -2782,7 +2421,7 @@ index 36208a313..dd1d66baf 100644
  }
  
  void AccumulatorStack::forward_update_incremental(Color                     perspective,
-@@ -175,7 +181,7 @@ void AccumulatorStack::forward_update_incremental(Color                     pers
+@@ -175,7 +176,7 @@ void AccumulatorStack::forward_update_incremental(Color                     pers
  
      assert(begin < accumulators.size());
      assert(end <= size);
@@ -2791,7 +2430,7 @@ index 36208a313..dd1d66baf 100644
  
      for (usize next = begin + 1; next < end; next++)
          update_accumulator_incremental<true>(perspective, featureTransformer, ksq, psqBlock,
-@@ -189,7 +195,7 @@ void AccumulatorStack::backward_update_incremental(Color                     per
+@@ -189,7 +190,7 @@ void AccumulatorStack::backward_update_incremental(Color                     per
  
      assert(end < accumulators.size());
      assert(end < size);
@@ -2800,7 +2439,7 @@ index 36208a313..dd1d66baf 100644
  
      const Square ksq      = pos.square<KING>(perspective);
      const int    psqBlock = PSQFeatureSet::block(pos, perspective);
-@@ -198,7 +204,7 @@ void AccumulatorStack::backward_update_incremental(Color                     per
+@@ -198,7 +199,7 @@ void AccumulatorStack::backward_update_incremental(Color                     per
          update_accumulator_incremental<false>(perspective, featureTransformer, ksq, psqBlock,
                                                accumulators[next], accumulators[next + 1]);
  
@@ -2809,7 +2448,7 @@ index 36208a313..dd1d66baf 100644
  }
  
  void AccumulatorStack::forward_update_incremental_both(const Position&           pos,
-@@ -208,29 +214,28 @@ void AccumulatorStack::forward_update_incremental_both(const Position&
+@@ -208,29 +209,28 @@ void AccumulatorStack::forward_update_incremental_both(const Position&
  
      assert(white_begin < size);
      assert(black_begin < size);
@@ -2851,7 +2490,7 @@ index 36208a313..dd1d66baf 100644
  }
  
  namespace {
-@@ -257,18 +262,6 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
+@@ -257,18 +257,6 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
  
  sf_always_inline void increment_index(IndexType& j) { j += __riscv_vsetvl_e16m8(Dimensions - j); }
  
@@ -2870,7 +2509,7 @@ index 36208a313..dd1d66baf 100644
  template<int sign>
  sf_always_inline Tile apply_feature_single(IndexType j, Tile acc, const i8* data) {
      static_assert(sign == +1 || sign == -1);
-@@ -341,38 +334,17 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
+@@ -341,38 +329,17 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
  
  sf_always_inline void increment_index(IndexType& j) { j += Tiling::TileHeight; }
  
@@ -2916,7 +2555,7 @@ index 36208a313..dd1d66baf 100644
      UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
      {
          if constexpr (sign == +1)
-@@ -386,7 +358,7 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
+@@ -386,7 +353,7 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
              acc[k + 1] = vsubw_high_s8(acc[k + 1], column[k / 2]);
          }
      }
@@ -2925,7 +2564,7 @@ index 36208a313..dd1d66baf 100644
      UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
      {
          if constexpr (sign == +1)
-@@ -402,23 +374,16 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
+@@ -402,23 +369,16 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
              acc[k + 1]           = vec_sub_16(acc[k + 1], __lsx_vexth_h_b(weight));
          }
      }
@@ -2954,7 +2593,7 @@ index 36208a313..dd1d66baf 100644
          if constexpr (sign == +1)
          {
              acc[k]     = vec_add_16(acc[k], lo);
-@@ -430,65 +395,13 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
+@@ -430,65 +390,13 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
              acc[k + 1] = vec_sub_16(acc[k + 1], hi);
          }
      }
@@ -3021,7 +2660,7 @@ index 36208a313..dd1d66baf 100644
      return acc;
  }
  
-@@ -496,196 +409,132 @@ sf_always_inline Tile apply_feature_diff(Tile acc, const i8* add, const i8* sub)
+@@ -496,196 +404,132 @@ sf_always_inline Tile apply_feature_diff(Tile acc, const i8* add, const i8* sub)
  
  #endif
  
@@ -3321,7 +2960,7 @@ index 36208a313..dd1d66baf 100644
  }
  
  template<bool Forward>
-@@ -696,93 +545,70 @@ void update_accumulator_incremental(Color                     perspective,
+@@ -696,93 +540,70 @@ void update_accumulator_incremental(Color                     perspective,
                                      AccumulatorState&         target_state,
                                      const AccumulatorState&   computed) {
  
@@ -3472,7 +3111,7 @@ index 36208a313..dd1d66baf 100644
  }
  
  Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
-@@ -888,38 +714,53 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
+@@ -888,38 +709,53 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
  #endif
  }
  
@@ -3546,7 +3185,7 @@ index 36208a313..dd1d66baf 100644
  }
  
  void undo_dirty_piece(const DirtyPiece&             dirtyPiece,
-@@ -955,37 +796,21 @@ void update_accumulator_refresh_cache(Color                     perspective,
+@@ -955,37 +791,21 @@ void update_accumulator_refresh_cache(Color                     perspective,
                                        AccumulatorState&         accumulator,
                                        AccumulatorCaches&        cache) {
  
@@ -3596,7 +3235,7 @@ index 36208a313..dd1d66baf 100644
  }
  
  }
-@@ -1014,11 +839,11 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
+@@ -1014,11 +834,11 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
      if (((int(oldKsq) ^ int(ksq)) & FILE_E) || (oldKsq == ksq && oldBlock == psqBlock))
          return false;
  
@@ -3610,7 +3249,7 @@ index 36208a313..dd1d66baf 100644
              return false;
  
          forward_update_incremental(perspective, oldKsq, oldBlock, featureTransformer, begin, idx);
-@@ -1030,80 +855,38 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
+@@ -1030,80 +850,38 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
      for (usize i = size - 1; i > idx; --i)
          undo_dirty_piece(accumulators[i].dirtyPiece, pieces, pieceBB);
  
@@ -3714,7 +3353,7 @@ index 36208a313..dd1d66baf 100644
      return true;
  }
 diff --git a/src/nnue/nnue_accumulator.h b/src/nnue/nnue_accumulator.h
-index b255cb40b..68282102d 100644
+index b255cb40b..f927da135 100644
 --- a/src/nnue/nnue_accumulator.h
 +++ b/src/nnue/nnue_accumulator.h
 @@ -42,7 +42,6 @@ class FeatureTransformer;
@@ -3725,17 +3364,7 @@ index b255cb40b..68282102d 100644
  };
  
  
-@@ -53,6 +52,9 @@ struct alignas(CacheLineSize) Accumulator {
- // This idea was first described by Luecx (author of Koivisto) and
- // is commonly referred to as "Finny Tables".
- struct AccumulatorCaches {
-+    // To be cleared before the first use
-+    AccumulatorCaches() = default;
-+
-     template<typename Network>
-     AccumulatorCaches(const Network& network) {
-         clear(network);
-@@ -90,15 +92,26 @@ struct AccumulatorCaches {
+@@ -90,12 +89,22 @@ struct AccumulatorCaches {
  
  struct AccumulatorState: public Accumulator, Dirties {
      PSQFeatureSet::BlockState blockBefore;
@@ -3758,10 +3387,6 @@ index b255cb40b..68282102d 100644
      [[nodiscard]] const AccumulatorState& latest() const noexcept;
  
      void     reset() noexcept;
-+    void     forget() noexcept;
-     Dirties& push(const Position& pos) noexcept;
-     void     pop() noexcept;
- 
 diff --git a/src/nnue/nnue_architecture.h b/src/nnue/nnue_architecture.h
 index 0db11279f..12990ad83 100644
 --- a/src/nnue/nnue_architecture.h
@@ -4011,26 +3636,20 @@ index b8c064745..d647f01ee 100644
  };
  
  }  // namespace Stockfish::Eval::NNUE
-diff --git a/src/nnue/nnue_misc.h b/src/nnue/nnue_misc.h
-index 06e286f7c..f577733dd 100644
---- a/src/nnue/nnue_misc.h
-+++ b/src/nnue/nnue_misc.h
-@@ -36,9 +36,10 @@ class Position;
- namespace Eval::NNUE {
+diff --git a/src/nnue/nnue_misc.cpp b/src/nnue/nnue_misc.cpp
+index ffe6a6de2..f4008a0dd 100644
+--- a/src/nnue/nnue_misc.cpp
++++ b/src/nnue/nnue_misc.cpp
+@@ -61,7 +61,6 @@ trace(Position& pos, const Eval::NNUE::Network& network, Eval::NNUE::Accumulator
+     std::stringstream ss;
  
- struct EvalFile {
--    // Default net name, will use one of the EvalFileDefaultName* macros defined
--    // in evaluate.h
--    constexpr static std::string_view defaultName = EvalFileDefaultName;
-+    // Default net name, one of the EvalFileDefaultName* macros defined in evaluate.h
-+    std::string_view defaultName = EvalFileDefaultName;
-+    // The UCI option that names another one
-+    std::string option = "EvalFile";
-     // Selected net name, either via uci option or default
-     std::optional<std::filesystem::path> current;
- };
+     auto accumulators = std::make_unique<AccumulatorStack>();
+-    accumulators->reset();
+ 
+     auto t = network.trace_evaluate(pos, *accumulators, caches);
+ 
 diff --git a/src/nnue/simd.h b/src/nnue/simd.h
-index 16ed4be06..5ed48bdbc 100644
+index 16ed4be06..bb11a4ce0 100644
 --- a/src/nnue/simd.h
 +++ b/src/nnue/simd.h
 @@ -57,8 +57,8 @@ namespace Stockfish::Eval::NNUE::SIMD {
@@ -4093,8 +3712,65 @@ index 16ed4be06..5ed48bdbc 100644
          #define vec_nnz(a) \
              _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(a, _mm_setzero_si128())))
      #endif
+@@ -178,24 +172,12 @@ inline __m128i vec_convert_8_16(u64 x) {
+ 
+ #elif USE_NEON
+ using vec_i8x8_t __attribute__((may_alias))  = int8x8_t;
+-using vec_i16x8_t __attribute__((may_alias)) = int16x8_t;
+-using vec_i8x16_t __attribute__((may_alias)) = int8x16_t;
+-using vec_u16x8_t __attribute__((may_alias)) = uint16x8_t;
+ using vec_i32x4_t __attribute__((may_alias)) = int32x4_t;
+ 
+ using vec_t __attribute__((may_alias))    = int16x8_t;
+ using vec_i8_t __attribute__((may_alias)) = int8x16_t;
+-    #define vec_load(a) (*(a))
+-    #define vec_store(a, b) *(a) = (b)
+-    #define vec_add_16(a, b) vaddq_s16(a, b)
+-    #define vec_sub_16(a, b) vsubq_s16(a, b)
+-    #define vec_mulhi_16(a, b) vqdmulhq_s16(a, b)
+     #define vec_zero() vec_t{0}
+     #define vec_set_16(a) vdupq_n_s16(a)
+-    #define vec_max_16(a, b) vmaxq_s16(a, b)
+-    #define vec_min_16(a, b) vminq_s16(a, b)
+-    #define vec_slli_16(a, b) vshlq_s16(a, vec_set_16(b))
+-    #define vec_packus_16(a, b) reinterpret_cast<vec_t>(vcombine_u8(vqmovun_s16(a), vqmovun_s16(b)))
+ 
+     #define NumRegistersSIMD 16
+     #define MaxChunkSize 16
+@@ -396,15 +378,6 @@ static_assert(MaxChunkSize == sizeof(vec_t), "MaxChunkSize must equal one vector
+ 
+ #endif
+ 
+-#if defined(USE_NEON_DOTPROD)
+-
+-[[maybe_unused]] static void
+-dotprod_m128_add_dpbusd_epi32(int32x4_t& acc, int8x16_t a, int8x16_t b) {
+-
+-    acc = vdotq_s32(acc, a, b);
+-}
+-#endif
+-
+ #if defined(USE_NEON)
+ 
+ [[maybe_unused]] static int neon_m128_reduce_add_epi32(int32x4_t s) {
+@@ -423,11 +396,14 @@ dotprod_m128_add_dpbusd_epi32(int32x4_t& acc, int8x16_t a, int8x16_t b) {
+ 
+ #if USE_NEON >= 8
+ [[maybe_unused]] static void neon_m128_add_dpbusd_epi32(int32x4_t& acc, int8x16_t a, int8x16_t b) {
+-
++    #if defined(USE_NEON_DOTPROD)
++    acc = vdotq_s32(acc, a, b);
++    #else
+     int16x8_t product0 = vmull_s8(vget_low_s8(a), vget_low_s8(b));
+     int16x8_t product1 = vmull_high_s8(a, b);
+     int16x8_t sum      = vpaddq_s16(product0, product1);
+     acc                = vpadalq_s16(acc, sum);
++    #endif
+ }
+ #endif
+ 
 diff --git a/src/numa.h b/src/numa.h
-index a1778e6ac..b878a99eb 100644
+index a1778e6ac..3834a29f4 100644
 --- a/src/numa.h
 +++ b/src/numa.h
 @@ -20,6 +20,7 @@
@@ -4105,7 +3781,75 @@ index a1778e6ac..b878a99eb 100644
  #include <cstdint>
  #include <cstdlib>
  #include <functional>
-@@ -1067,17 +1068,9 @@ class NumaConfig {
+@@ -653,10 +654,13 @@ class NumaConfig {
+         NumaIndex n = 0;
+         for (auto&& nodeStr : split(s, ":"))
+         {
+-            auto indices = indices_from_shortened_string(std::string(nodeStr));
+-            if (!indices.empty())
++            auto indices = parse_indices(std::string(nodeStr));
++            if (!indices.has_value())
++                return std::nullopt;
++
++            if (!indices->empty())
+             {
+-                for (auto idx : indices)
++                for (auto idx : *indices)
+                     if (!systemCfg.is_cpu_assigned(CpuIndex(idx))
+                         || !cfg.add_cpu_to_node(n, CpuIndex(idx)))
+                         return std::nullopt;
+@@ -1018,7 +1022,14 @@ class NumaConfig {
+         return true;
+     }
+ 
++    // A list from sysfs that does not parse is read as empty.
+     static std::vector<usize> indices_from_shortened_string(const std::string& s) {
++        return parse_indices(s).value_or(std::vector<usize>{});
++    }
++
++    // An entry that is neither an index nor a range "first-last" makes the whole list
++    // invalid. Empty entries are skipped.
++    static std::optional<std::vector<usize>> parse_indices(const std::string& s) {
+         std::vector<usize> indices;
+ 
+         if (s.empty())
+@@ -1029,12 +1040,16 @@ class NumaConfig {
+             if (ss.empty())
+                 continue;
+ 
++            bool valid = false;
+             auto parts = split(ss, "-");
+             if (parts.size() == 1)
+             {
+                 auto c = str_to_size_t(std::string(parts[0]));
+                 if (c.has_value())
++                {
+                     indices.emplace_back(*c);
++                    valid = true;
++                }
+             }
+             else if (parts.size() == 2)
+             {
+@@ -1042,10 +1057,17 @@ class NumaConfig {
+ 
+                 auto cfirst = str_to_size_t(std::string(parts[0]));
+                 auto clast  = str_to_size_t(std::string(parts[1]));
+-                if (cfirst.has_value() && clast.has_value() && *clast - *cfirst < MaxIndices)
++                if (cfirst.has_value() && clast.has_value() && *cfirst <= *clast
++                    && *clast - *cfirst < MaxIndices)
++                {
+                     for (usize i = 0; i <= *clast - *cfirst; ++i)
+                         indices.emplace_back(*cfirst + i);
++                    valid = true;
++                }
+             }
++
++            if (!valid)
++                return std::nullopt;
+         }
+ 
+         return indices;
+@@ -1067,17 +1089,9 @@ class NumaConfig {
          // We try to gather this information from the sysfs first
          // https://www.kernel.org/doc/Documentation/ABI/stable/sysfs-devices-node
  
@@ -4124,7 +3868,7 @@ index a1778e6ac..b878a99eb 100644
          {
              remove_whitespace(*nodeIdsStr);
              for (usize n : indices_from_shortened_string(*nodeIdsStr))
-@@ -1091,7 +1084,7 @@ class NumaConfig {
+@@ -1091,7 +1105,7 @@ class NumaConfig {
                  // to have some whitespace, so we need to handle that.
                  if (!cpuIdsStr.has_value())
                  {
@@ -4133,7 +3877,7 @@ index a1778e6ac..b878a99eb 100644
                      break;
                  }
                  else
-@@ -1104,13 +1097,6 @@ class NumaConfig {
+@@ -1104,13 +1118,6 @@ class NumaConfig {
              }
          }
  
@@ -4147,7 +3891,7 @@ index a1778e6ac..b878a99eb 100644
  #elif defined(_WIN64)
  
          WORD numProcGroups = GetActiveProcessorGroupCount();
-@@ -1139,6 +1125,13 @@ class NumaConfig {
+@@ -1139,6 +1146,13 @@ class NumaConfig {
  
  #endif
  
@@ -4161,7 +3905,7 @@ index a1778e6ac..b878a99eb 100644
          return cfg;
      }
  
-@@ -1504,12 +1497,14 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+@@ -1504,12 +1518,14 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
      LazyNumaReplicatedSystemWide(LazyNumaReplicatedSystemWide&& other) noexcept :
          NumaReplicatedBase(std::move(other)),
          instances(std::exchange(other.instances, {})),
@@ -4176,7 +3920,7 @@ index a1778e6ac..b878a99eb 100644
          contentId = other.contentId;
  
          return *this;
-@@ -1567,6 +1562,9 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+@@ -1567,6 +1583,9 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
      mutable std::vector<SystemWideSharedConstant<T>> instances;
      mutable std::mutex                               mutex;
  
@@ -4186,7 +3930,7 @@ index a1778e6ac..b878a99eb 100644
      // All instances are shared under the same identifier, as they have the same content.
      // Otherwise those on the same system NUMA node would not share their memory.
      usize contentId = 0;
-@@ -1591,14 +1589,14 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+@@ -1591,14 +1610,14 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
      void ensure_present(NumaIndex idx) const {
          assert(idx < instances.size());
  
@@ -4203,7 +3947,7 @@ index a1778e6ac..b878a99eb 100644
              return;
  
          const NumaConfig& cfg = get_numa_config();
-@@ -1606,6 +1604,8 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+@@ -1606,6 +1625,8 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
              instances[idx] = SystemWideSharedConstant<T>(contentId, get_discriminator(idx),
                                                           copy_of(*instances[0]));
          });
@@ -4212,7 +3956,7 @@ index a1778e6ac..b878a99eb 100644
      }
  
      void prepare_replicate_from(LargePagePtr<T>&& source) {
-@@ -1640,6 +1640,9 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
+@@ -1640,6 +1661,9 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
              assert(cfg.num_numa_nodes() == 1);
              instances.emplace_back(contentId, get_discriminator(0), init);
          }
@@ -4627,37 +4371,10 @@ index 3394b58f0..e2d720b84 100644
      board[s] = pc;
      byTypeBB[ALL_PIECES] |= byTypeBB[type_of(pc)] |= s;
 diff --git a/src/search.cpp b/src/search.cpp
-index bdcedff6c..c3e70ed1e 100644
+index bdcedff6c..5f8257e2a 100644
 --- a/src/search.cpp
 +++ b/src/search.cpp
-@@ -314,14 +314,23 @@ Search::Worker::Worker(SharedState&                   sharedState,
-     options(sharedState.options),
-     threads(sharedState.threads),
-     tt(sharedState.tt),
--    network(sharedState.network),
--    refreshTable(network[token]) {
-+    networks(sharedState.networks) {
-     clear();
- }
- 
- void Search::Worker::ensure_network_replicated() {
-     // Access once to force lazy initialization, avoiding initialization during search
--    (void) network[numaAccessToken];
-+    for (const auto* network : networks)
-+        (void) (*network)[numaAccessToken];
-+}
-+
-+// Changes to another network. The accumulators that were computed with the one before are of no use
-+// then, unless the first network stands in the place of both.
-+void Search::Worker::change_network(int net) {
-+    if (networks[net] != networks[currentNet])
-+        accumulatorStack.forget();
-+
-+    currentNet = net;
- }
- 
- void Search::Worker::start_searching() {
-@@ -383,7 +392,7 @@ void Search::Worker::start_searching() {
+@@ -383,7 +383,7 @@ void Search::Worker::start_searching() {
      if (!limits.depth && !skill.enabled())
          bestThread = threads.get_best_thread()->worker.get();
  
@@ -4666,7 +4383,7 @@ index bdcedff6c..c3e70ed1e 100644
      main_manager()->bestPreviousAverageScore = bestThread->rootMoves[0].averageScore;
  
      if (bestThread->rootMoves[0].pv.size() == 1
-@@ -438,14 +447,6 @@ bool Search::Worker::iterative_deepening() {
+@@ -438,14 +438,6 @@ bool Search::Worker::iterative_deepening() {
  
      ss->pv = &pv;
  
@@ -4681,17 +4398,7 @@ index bdcedff6c..c3e70ed1e 100644
      usize multiPV = usize(options["MultiPV"]);
      Skill skill(options["Skill Level"], options["UCI_LimitStrength"] ? int(options["UCI_Elo"]) : 0);
  
-@@ -832,7 +833,8 @@ void Search::Worker::clear() {
-         for (auto& h : to)
-             h.fill(5);
- 
--    refreshTable.clear(network[numaAccessToken]);
-+    for (usize i = 0; i < refreshTables.size(); ++i)
-+        refreshTables[i].clear((*networks[i])[numaAccessToken]);
- }
- 
- 
-@@ -1024,10 +1026,8 @@ Value Search::Worker::search(
+@@ -1024,10 +1016,8 @@ Value Search::Worker::search(
                  if (depth >= 7 && ttData.move && pos.legal(ttData.move)
                      && !is_decisive(ttData.value))
                  {
@@ -4703,7 +4410,35 @@ index bdcedff6c..c3e70ed1e 100644
  
                      // Check that the ttValue after the tt move would also trigger a cutoff
                      if (!is_valid(ttDataNext.value))
-@@ -1376,8 +1376,7 @@ moves_loop:  // When in check, search starts here
+@@ -1126,8 +1116,12 @@ Value Search::Worker::search(
+     }
+ 
+     // Step 10. Null move search with verification search
++    // Not where the hash move is about to be tested for singularity
+     if (cutNode
+         && ss->staticEval + 50 * ss->priorNMPFailHigh >= beta - 14 * depth - 46 * improving + 368
++        && !(ttData.move && depth >= 6 + ss->ttPv && is_valid(ttData.value)
++             && !is_decisive(ttData.value) && (ttData.bound & BOUND_LOWER)
++             && ttData.depth >= depth - 3)
+         && !excludedMove && pos.non_pawn_material(us) && ss->ply >= nmpMinPly && beta >= -2028)
+     {
+         assert((ss - 1)->currentMove != Move::null());
+@@ -1183,6 +1177,14 @@ Value Search::Worker::search(
+     if (!allNode && depth >= 6 && !ttData.move)
+         depth--;
+ 
++    for (PieceType pt = PAWN; pt <= KING; ++pt)
++        for (Square s : {SQ_A1, SQ_A5})
++        {
++            prefetch(&sharedHistory.pawn_entry(pos)[make_piece(us, pt)][s]);
++            prefetch(&(*(ss - 1)->continuationHistory)[make_piece(us, pt)][s]);
++            prefetch(&(*(ss - 2)->continuationHistory)[make_piece(us, pt)][s]);
++        }
++
+     // Step 12. ProbCut
+     // If we have a good enough capture (or queen promotion) and a reduced search
+     // returns a value much above beta, we can (almost) safely prune the previous move.
+@@ -1376,8 +1378,7 @@ moves_loop:  // When in check, search starts here
              && is_valid(ttData.value) && !is_decisive(ttData.value) && (ttData.bound & BOUND_LOWER)
              && ttData.depth >= depth - 3 && !is_shuffling(move, ss, pos) && !seekMate)
          {
@@ -4713,6 +4448,19 @@ index bdcedff6c..c3e70ed1e 100644
              Depth singularDepth = newDepth / 2;
  
              ss->excludedMove = move;
+@@ -1410,10 +1411,8 @@ moves_loop:  // When in check, search starts here
+ 
+                 if (!ss->inCheck && value > ss->staticEval)
+                 {
+-                    const int bonus =
+-                      std::clamp(int(value - ss->staticEval) * 704 / 1024,
+-                                 -CORRECTION_HISTORY_LIMIT / 4, CORRECTION_HISTORY_LIMIT / 4);
+-                    update_correction_history(pos, ss, *this, 1098 * bonus / 1024);
++                    const int bonus = std::min((value - ss->staticEval) * 755 / 1024, 274);
++                    update_correction_history(pos, ss, *this, bonus);
+                 }
+ 
+                 return value;
 @@ -1537,7 +1536,7 @@ moves_loop:  // When in check, search starts here
  
              // If expected reduction is high, we reduce search depth here
@@ -4753,20 +4501,7 @@ index bdcedff6c..c3e70ed1e 100644
      }
  
      // Bonus for the prior capture that caused the fail low
-@@ -1966,7 +1977,11 @@ TimePoint Search::Worker::elapsed() const {
- // Evaluate the current position of the game tree, from the point of view of
- // the side to move.
- Value Search::Worker::evaluate(const Position& pos) {
--    return Eval::evaluate(network[numaAccessToken], pos, accumulatorStack, refreshTable);
-+    if (const int net = threads.currentNet.load(std::memory_order_relaxed); net != currentNet)
-+        change_network(net);
-+
-+    return Eval::evaluate((*networks[currentNet])[numaAccessToken], pos, accumulatorStack,
-+                          refreshTables[currentNet]);
- }
- 
- namespace {
-@@ -2076,9 +2091,7 @@ void update_continuation_histories(Stack* ss, Piece pc, Square to, int bonus) {
+@@ -2076,9 +2087,7 @@ void update_continuation_histories(Stack* ss, Piece pc, Square to, int bonus) {
      static constexpr std::array<ConthistBonus, 5> conthist_bonuses = {
        {{1, 511}, {2, 345}, {3, 151}, {4, 257}, {6, 203}}};
  
@@ -4777,7 +4512,7 @@ index bdcedff6c..c3e70ed1e 100644
  
      for (const auto [i, weight] : conthist_bonuses)
      {
-@@ -2092,7 +2105,8 @@ void update_continuation_histories(Stack* ss, Piece pc, Square to, int bonus) {
+@@ -2092,7 +2101,8 @@ void update_continuation_histories(Stack* ss, Piece pc, Square to, int bonus) {
              if (historyEntry > 0)
                  positiveCount++;
  
@@ -4787,18 +4522,7 @@ index bdcedff6c..c3e70ed1e 100644
              historyEntry << bonus * weight * multiplier / 65536 + 73 * (i < 2);
          }
      }
-@@ -2171,6 +2185,10 @@ void SearchManager::check_time(Search::Worker& worker) {
-     TimePoint elapsed = tm.elapsed([&worker]() { return worker.threads.nodes_searched(); });
-     TimePoint tick    = worker.limits.startTime + elapsed;
- 
-+    if (Eval::enough_threads_for_other_nets(worker.threads.size()))
-+        if (const int net = Eval::net_at(worker.nodes); net != worker.threads.currentNet)
-+            worker.threads.currentNet = net;
-+
-     if (tick - lastInfoTime >= 1000)
-     {
-         lastInfoTime = tick;
-@@ -2192,7 +2210,7 @@ void SearchManager::clear() {
+@@ -2192,7 +2202,7 @@ void SearchManager::clear() {
      bestPreviousAverageScore = VALUE_INFINITE;
      previousTimeReduction    = 0.85;
  
@@ -4808,20 +4532,18 @@ index bdcedff6c..c3e70ed1e 100644
      tm.clear();
  }
 diff --git a/src/search.h b/src/search.h
-index 1e4580f4b..7868e53c8 100644
+index 1e4580f4b..30ea6b30f 100644
 --- a/src/search.h
 +++ b/src/search.h
-@@ -29,8 +29,8 @@
+@@ -29,7 +29,6 @@
  #include <string>
  #include <string_view>
  #include <vector>
 -#include <cstring>
  
-+#include "evaluate.h"
  #include "history.h"
  #include "misc.h"
- #include "nnue/nnue_accumulator.h"
-@@ -65,47 +65,20 @@ struct RootPVMoves: public std::vector<Move> {
+@@ -65,47 +64,20 @@ struct RootPVMoves: public std::vector<Move> {
      RootPVMoves() { reserve(MAX_PLY); }
  };
  
@@ -4877,49 +4599,7 @@ index 1e4580f4b..7868e53c8 100644
          return *this;
      }
  };
-@@ -196,25 +169,30 @@ struct LimitsType {
- };
- 
- 
-+// The first network and the others that several threads use, too. Where one of these is missing the
-+// first one stands in its place.
-+using Networks =
-+  std::array<const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>*, Eval::NetCount>;
-+
- // The UCI stores the uci options, thread pool, and transposition table.
- // This struct is used to easily forward data to the Search::Worker class.
- struct SharedState {
--    SharedState(const OptionsMap&                                        optionsMap,
--                ThreadPool&                                              threadPool,
--                TranspositionTable&                                      transpositionTable,
--                std::map<NumaIndex, SharedHistories>&                    sharedHists,
--                const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>& net) :
-+    SharedState(const OptionsMap&                     optionsMap,
-+                ThreadPool&                           threadPool,
-+                TranspositionTable&                   transpositionTable,
-+                std::map<NumaIndex, SharedHistories>& sharedHists,
-+                const Networks&                       nets) :
-         options(optionsMap),
-         threads(threadPool),
-         tt(transpositionTable),
-         sharedHistories(sharedHists),
--        network(net) {}
-+        networks(nets) {}
- 
--    const OptionsMap&                                        options;
--    ThreadPool&                                              threads;
--    TranspositionTable&                                      tt;
--    std::map<NumaIndex, SharedHistories>&                    sharedHistories;
--    const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>& network;
-+    const OptionsMap&                     options;
-+    ThreadPool&                           threads;
-+    TranspositionTable&                   tt;
-+    std::map<NumaIndex, SharedHistories>& sharedHistories;
-+    const Networks                        networks;
- };
- 
- class Worker;
-@@ -305,11 +283,10 @@ class SearchManager {
+@@ -305,11 +277,10 @@ class SearchManager {
      Stockfish::TimeManagement tm;
      double                    originalTimeAdjust;
      int                       callsCnt;
@@ -4932,39 +4612,6 @@ index 1e4580f4b..7868e53c8 100644
      Value                bestPreviousAverageScore;
      bool                 stopOnPonderhit;
  
-@@ -377,6 +354,7 @@ class Worker {
-     TimePoint elapsed() const;
- 
-     Value evaluate(const Position&);
-+    void  change_network(int net);
- 
-     LimitsType limits;
- 
-@@ -399,14 +377,17 @@ class Worker {
- 
-     Tablebases::Config tbConfig;
- 
--    const OptionsMap&                                        options;
--    ThreadPool&                                              threads;
--    TranspositionTable&                                      tt;
--    const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>& network;
-+    const OptionsMap&   options;
-+    ThreadPool&         threads;
-+    TranspositionTable& tt;
-+
-+    const Networks networks;
-+    int            currentNet = 0;
- 
--    // Used by NNUE
--    Eval::NNUE::AccumulatorStack  accumulatorStack;
--    Eval::NNUE::AccumulatorCaches refreshTable;
-+    // Used by NNUE. Every network has a refresh table of its own, which is still of use when the
-+    // network comes back.
-+    Eval::NNUE::AccumulatorStack                              accumulatorStack;
-+    std::array<Eval::NNUE::AccumulatorCaches, Eval::NetCount> refreshTables;
- 
-     friend class Stockfish::ThreadPool;
-     friend class SearchManager;
 diff --git a/src/shm.h b/src/shm.h
 index e20eca757..5240b7daf 100644
 --- a/src/shm.h
@@ -5055,30 +4702,6 @@ index e20eca757..5240b7daf 100644
  
          char buf[1024];
          std::snprintf(buf, sizeof(buf), "Local\\sf_%zu$%zu$%zu", content_id, executable_hash,
-diff --git a/src/thread.cpp b/src/thread.cpp
-index b8ae85743..bff71c349 100644
---- a/src/thread.cpp
-+++ b/src/thread.cpp
-@@ -293,6 +293,7 @@ void ThreadPool::start_thinking(const OptionsMap&  options,
-     main_manager()->callsCnt               = 0;
- 
-     increaseDepth = true;
-+    currentNet    = 0;
- 
-     Search::RootMoves rootMoves;
- 
-diff --git a/src/thread.h b/src/thread.h
-index d93f0ad47..e042f2916 100644
---- a/src/thread.h
-+++ b/src/thread.h
-@@ -155,6 +155,7 @@ class ThreadPool {
-     void ensure_network_replicated();
- 
-     std::atomic_bool stop, increaseDepth;
-+    std::atomic<int> currentNet;  // all threads evaluate with it at the moment
- 
-     auto cbegin() const noexcept { return threads.cbegin(); }
-     auto begin() noexcept { return threads.begin(); }
 diff --git a/src/types.h b/src/types.h
 index e465e4ab5..4587091fd 100644
 --- a/src/types.h
@@ -5118,27 +4741,10 @@ index e465e4ab5..4587091fd 100644
      DirtyThreats   dirtyThreats;
      DirtyPawnPairs dirtyPawnPairs;
 diff --git a/tests/instrumented.py b/tests/instrumented.py
-index 9ef3f30b6..6c7ba2a48 100644
+index 9ef3f30b6..d21a8f97b 100644
 --- a/tests/instrumented.py
 +++ b/tests/instrumented.py
-@@ -278,6 +278,16 @@ class TestInteractive(metaclass=OrderedClassMembers):
-         assert nodes and max(nodes) < 10, nodes
-         self.stockfish.send_command(f"setoption name Threads value {get_threads()}")
- 
-+    def test_networks_in_turn_with_four_threads(self):
-+        if args.valgrind or args.valgrind_thread:
-+            return  # so many nodes take too long there
-+
-+        self.stockfish.send_command("setoption name Threads value 4")
-+        self.stockfish.send_command("position startpos")
-+        self.stockfish.send_command("go nodes 300000")
-+        self.stockfish.starts_with("bestmove")
-+        self.stockfish.send_command(f"setoption name Threads value {get_threads()}")
-+
-     def test_ucinewgame_and_startpos_moves(self):
-         self.stockfish.send_command("ucinewgame")
-         self.stockfish.send_command("position startpos moves e2e4 e7e6")
-@@ -481,6 +491,27 @@ class TestInteractive(metaclass=OrderedClassMembers):
+@@ -481,6 +481,27 @@ class TestInteractive(metaclass=OrderedClassMembers):
          self.stockfish.send_command("stop")
          self.stockfish.starts_with("bestmove")
  
@@ -5166,7 +4772,7 @@ index 9ef3f30b6..6c7ba2a48 100644
      # `stop` is allowed at any time, including when no search is running. It must be a
      # no-op and must not swallow the next command or leave the engine unresponsive.
      def test_stop_without_search_keeps_engine_responsive(self):
-@@ -1244,33 +1275,32 @@ class TestInvalidOptions(metaclass=OrderedClassMembers):
+@@ -1244,33 +1265,48 @@ class TestInvalidOptions(metaclass=OrderedClassMembers):
          self.stockfish.send_command("isready")
          self.stockfish.equals("readyok")
  
@@ -5197,6 +4803,22 @@ index 9ef3f30b6..6c7ba2a48 100644
 -        self.stockfish.send_command("setoption name NumaPolicy value 0-")
 -        self.stockfish.expect("*NumaPolicy: invalid value '0-', keeping previous config.*")
 +        self._expect_critical_numa("0-")
++
++    # One bad entry makes the whole value invalid, even when other entries are good
++    def test_numa_garbage_after_valid_cpu(self):
++        self._expect_critical_numa("0,zzz")
++
++    def test_numa_garbage_node_after_valid_node(self):
++        self._expect_critical_numa("0:zzz")
++
++    def test_numa_garbage_after_number(self):
++        self._expect_critical_numa("0 zzz")
++
++    def test_numa_reversed_range(self):
++        self._expect_critical_numa("0,3-1")
++
++    def test_numa_range_with_three_parts(self):
++        self._expect_critical_numa("0,1-2-3")
  
      def test_numa_overflow(self):
 -        self.stockfish.send_command(

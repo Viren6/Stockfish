@@ -1,1 +1,1 @@
-mac
+msvc iwyu mingw mac
